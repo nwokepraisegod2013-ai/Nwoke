@@ -1,0 +1,159 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum SharePermission {
+  VIEW
+  EDIT
+}
+
+enum ActivityType {
+  NOTE_CREATED
+  NOTE_UPDATED
+  NOTE_DELETED
+  NOTE_SHARED
+  AI_REQUESTED
+}
+
+model User {
+  id       String  @id @default(cuid())
+  clerkId  String  @unique
+  email    String?
+  name     String?
+  imageUrl String?
+
+  notes      Note[]
+  folders    Folder[]
+  activities Activity[]
+  businesses BusinessWorkspace[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Note {
+  id        String @id @default(cuid())
+  title     String @default("Untitled note")
+  content   Json
+  plainText String @default("")
+
+  isFavorite Boolean @default(false)
+  isArchived Boolean @default(false)
+  isDeleted  Boolean @default(false)
+
+  ownerId String
+  owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  folderId String?
+  folder   Folder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
+
+  versions NoteVersion[]
+  shares   NoteShare[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([ownerId, updatedAt])
+  @@index([ownerId, isDeleted])
+}
+
+model Folder {
+  id   String @id @default(cuid())
+  name String
+
+  ownerId String
+  owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  notes Note[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([ownerId, name])
+}
+
+model NoteVersion {
+  id String @id @default(cuid())
+
+  noteId String
+  note   Note   @relation(fields: [noteId], references: [id], onDelete: Cascade)
+
+  content   Json
+  plainText String
+
+  createdAt DateTime @default(now())
+
+  @@index([noteId, createdAt])
+}
+
+model NoteShare {
+  id    String @id @default(cuid())
+  token String @unique
+
+  noteId String
+  note   Note   @relation(fields: [noteId], references: [id], onDelete: Cascade)
+
+  permission SharePermission @default(VIEW)
+  expiresAt  DateTime?
+  revokedAt  DateTime?
+
+  createdAt DateTime @default(now())
+
+  @@index([noteId])
+}
+
+model Activity {
+  id String @id @default(cuid())
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  type     ActivityType
+  metadata Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+}
+
+model BusinessWorkspace {
+  id          String  @id @default(cuid())
+  name        String
+  description String?
+
+  ownerId String
+  owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  projects BusinessProject[]
+
+  createdAt DateTime @default(now())
+}
+
+model BusinessProject {
+  id     String @id @default(cuid())
+  name   String
+  status String @default("ACTIVE")
+
+  workspaceId String
+  workspace   BusinessWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  tasks BusinessTask[]
+
+  createdAt DateTime @default(now())
+}
+
+model BusinessTask {
+  id      String    @id @default(cuid())
+  title   String
+  status  String    @default("TODO")
+  dueDate DateTime?
+
+  projectId String
+  project   BusinessProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+}
