@@ -15,3 +15,5 @@ Thumbs.db
 *.before-clerk-upgrade
 
 *.before-clerk-upgrade
+
+tsconfig.tsbuildinfo

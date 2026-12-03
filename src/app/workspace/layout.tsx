@@ -1,6 +1,6 @@
-﻿import Link from "next/link";
+import Link from "next/link";
 import { UserButton } from "@clerk/nextjs";
-import { BarChart3, BriefcaseBusiness, FileText, Folder, Plus, Search, Settings, Star } from "lucide-react";
+import { BarChart3, BriefcaseBusiness, FileText, Folder, Plus, Search, Settings, Star, Trash2 } from "lucide-react";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 
@@ -17,6 +17,7 @@ export default async function WorkspaceLayout({ children }: { children: React.Re
         <Link className="side-link active" href="/workspace/notes"><FileText size={16}/> All notes</Link>
         <Link className="side-link" href="/workspace/favorites"><Star size={16}/> Favorites</Link>
         <Link className="side-link" href="/workspace/folders"><Folder size={16}/> Folders</Link>
+        <Link className="side-link" href="/workspace/trash"><Trash2 size={16}/> Trash</Link>
         <Link className="side-link" href="/workspace/analytics"><BarChart3 size={16}/> Analytics</Link>
         <div className="side-label business-label">BUSINESS</div>
         <Link className="side-link" href="/workspace/business"><BriefcaseBusiness size={16}/> Business hub</Link>
@@ -28,4 +29,3 @@ export default async function WorkspaceLayout({ children }: { children: React.Re
     </div>
   );
 }
-
