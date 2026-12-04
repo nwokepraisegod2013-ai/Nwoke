@@ -31,19 +31,29 @@ export async function PATCH(req: Request, { params }: Context) {
     );
   }
 
-  const existing = await prisma.folder.findFirst({
-    where: { id, ownerId: user.id },
-  });
-
-  if (!existing) {
-    return NextResponse.json({ error: "Folder not found" }, { status: 404 });
-  }
-
   try {
-    const folder = await prisma.folder.update({
-      where: { id },
-      data: { name: parsed.data.name },
+    const folder = await prisma.$transaction(async (tx) => {
+      const lockedFolders = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT "id"
+        FROM "Folder"
+        WHERE "id" = ${id}
+          AND "ownerId" = ${user.id}
+        FOR UPDATE
+      `;
+
+      if (lockedFolders.length === 0) {
+        return null;
+      }
+
+      return tx.folder.update({
+        where: { id },
+        data: { name: parsed.data.name },
+      });
     });
+
+    if (!folder) {
+      return NextResponse.json({ error: "Folder not found" }, { status: 404 });
+    }
 
     return NextResponse.json({ folder });
   } catch (error) {
@@ -72,23 +82,36 @@ export async function DELETE(_: Request, { params }: Context) {
 
   const { id } = await params;
 
-  const folder = await prisma.folder.findFirst({
-    where: { id, ownerId: user.id },
-    select: { id: true },
-  });
+  // Lock the folder before touching its notes. Note assignment uses the
+  // same Folder -> Note lock order to avoid delete/reassignment deadlocks.
+  const deleted = await prisma.$transaction(async (tx) => {
+    const lockedFolders = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id"
+      FROM "Folder"
+      WHERE "id" = ${id}
+        AND "ownerId" = ${user.id}
+      FOR UPDATE
+    `;
 
-  if (!folder) {
-    return NextResponse.json({ error: "Folder not found" }, { status: 404 });
-  }
+    if (lockedFolders.length === 0) {
+      return false;
+    }
 
-  // Unassign notes before deleting the folder.
-  await prisma.$transaction([
-    prisma.note.updateMany({
+    await tx.note.updateMany({
       where: { folderId: id, ownerId: user.id },
       data: { folderId: null },
-    }),
-    prisma.folder.delete({ where: { id } }),
-  ]);
+    });
+
+    const result = await tx.folder.deleteMany({
+      where: { id, ownerId: user.id },
+    });
+
+    return result.count === 1;
+  });
+
+  if (!deleted) {
+    return NextResponse.json({ error: "Folder not found" }, { status: 404 });
+  }
 
   return NextResponse.json({ ok: true });
 }

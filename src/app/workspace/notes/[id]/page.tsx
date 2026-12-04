@@ -3,11 +3,37 @@ import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import NoteEditor from "@/components/editor/NoteEditor";
 
-export default async function NotePage({ params }: { params: Promise<{ id: string }> }) {
+export default async function NotePage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
   const { id } = await params;
   const user = await getAppUser();
+
   if (!user) return null;
-  const note = await prisma.note.findFirst({ where: { id, ownerId: user.id, isDeleted: false } });
+
+  const note = await prisma.note.findFirst({
+    where: {
+      id,
+      ownerId: user.id,
+      isDeleted: false,
+    },
+  });
+
   if (!note) notFound();
-  return <NoteEditor initialNote={{ id: note.id, title: note.title, content: note.content as Record<string, unknown>, plainText: note.plainText }}/>;
+
+  return (
+    <NoteEditor
+      initialNote={{
+        id: note.id,
+        title: note.title,
+        content: note.content as Record<string, unknown>,
+        plainText: note.plainText,
+        isFavorite: note.isFavorite,
+        isArchived: note.isArchived,
+        folderId: note.folderId,
+      }}
+    />
+  );
 }

@@ -38,21 +38,35 @@ export async function DELETE() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const deletedNotes = await prisma.note.findMany({
-    where: {
-      ownerId: user.id,
-      isDeleted: true,
-    },
-    select: { id: true },
-  });
+  const deletedCount = await prisma.$transaction(async (tx) => {
+    // Lock trashed notes in a stable order before deleting them.
+    const lockedNotes = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id"
+      FROM "Note"
+      WHERE "ownerId" = ${user.id}
+        AND "isDeleted" = true
+      ORDER BY "id"
+      FOR UPDATE
+    `;
 
-  if (deletedNotes.length === 0) {
-    return NextResponse.json({ ok: true, deletedCount: 0 });
-  }
+    if (lockedNotes.length === 0) {
+      return 0;
+    }
 
-  await prisma.$transaction(async (tx) => {
+    const result = await tx.note.deleteMany({
+      where: {
+        id: { in: lockedNotes.map((note) => note.id) },
+        ownerId: user.id,
+        isDeleted: true,
+      },
+    });
+
+    if (result.count !== lockedNotes.length) {
+      throw new Error("Bulk trash deletion count changed while locked.");
+    }
+
     await tx.activity.createMany({
-      data: deletedNotes.map((note) => ({
+      data: lockedNotes.map((note) => ({
         userId: user.id,
         type: "NOTE_DELETED",
         metadata: {
@@ -62,16 +76,11 @@ export async function DELETE() {
       })),
     });
 
-    await tx.note.deleteMany({
-      where: {
-        ownerId: user.id,
-        isDeleted: true,
-      },
-    });
+    return result.count;
   });
 
   return NextResponse.json({
     ok: true,
-    deletedCount: deletedNotes.length,
+    deletedCount,
   });
 }

@@ -1,4 +1,4 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 
@@ -15,34 +15,43 @@ export async function PATCH(_: Request, { params }: Context) {
 
   const { id } = await params;
 
-  const result = await prisma.note.updateMany({
-    where: {
-      id,
-      ownerId: user.id,
-      isDeleted: true,
-    },
-    data: {
-      isDeleted: false,
-    },
+  const restored = await prisma.$transaction(async (tx) => {
+    const result = await tx.note.updateMany({
+      where: {
+        id,
+        ownerId: user.id,
+        isDeleted: true,
+      },
+      data: {
+        isDeleted: false,
+        deletedAt: null,
+      },
+    });
+
+    if (result.count === 0) {
+      return false;
+    }
+
+    await tx.activity.create({
+      data: {
+        userId: user.id,
+        type: "NOTE_UPDATED",
+        metadata: {
+          noteId: id,
+          action: "restored_from_trash",
+        },
+      },
+    });
+
+    return true;
   });
 
-  if (result.count === 0) {
+  if (!restored) {
     return NextResponse.json(
       { error: "Deleted note not found." },
       { status: 404 }
     );
   }
-
-  await prisma.activity.create({
-    data: {
-      userId: user.id,
-      type: "NOTE_UPDATED",
-      metadata: {
-        noteId: id,
-        action: "restored_from_trash",
-      },
-    },
-  });
 
   return NextResponse.json({ ok: true });
 }
@@ -56,23 +65,19 @@ export async function DELETE(_: Request, { params }: Context) {
 
   const { id } = await params;
 
-  const note = await prisma.note.findFirst({
-    where: {
-      id,
-      ownerId: user.id,
-      isDeleted: true,
-    },
-    select: { id: true },
-  });
+  const deleted = await prisma.$transaction(async (tx) => {
+    const result = await tx.note.deleteMany({
+      where: {
+        id,
+        ownerId: user.id,
+        isDeleted: true,
+      },
+    });
 
-  if (!note) {
-    return NextResponse.json(
-      { error: "Deleted note not found." },
-      { status: 404 }
-    );
-  }
+    if (result.count === 0) {
+      return false;
+    }
 
-  await prisma.$transaction(async (tx) => {
     await tx.activity.create({
       data: {
         userId: user.id,
@@ -84,14 +89,15 @@ export async function DELETE(_: Request, { params }: Context) {
       },
     });
 
-    await tx.note.deleteMany({
-      where: {
-        id,
-        ownerId: user.id,
-        isDeleted: true,
-      },
-    });
+    return true;
   });
+
+  if (!deleted) {
+    return NextResponse.json(
+      { error: "Deleted note not found." },
+      { status: 404 }
+    );
+  }
 
   return NextResponse.json({ ok: true });
 }

@@ -1,44 +1,54 @@
 {
-  "name": "nwoke",
-  "version": "1.0.0",
-  "private": true,
-  "scripts": {
-    "dev": "next dev",
-    "build": "prisma generate && next build",
-    "start": "next start",
-    "lint": "eslint .",
-    "db:generate": "prisma generate",
-    "db:migrate": "prisma migrate dev",
-    "db:push": "prisma db push",
-    "db:studio": "prisma studio"
-  },
-  "dependencies": {
-    "@clerk/nextjs": "^7.10.11",
-    "@google/genai": "^1.30.0",
-    "@prisma/client": "^6.19.0",
-    "@tiptap/extension-highlight": "^3.13.0",
-    "@tiptap/extension-placeholder": "^3.13.0",
-    "@tiptap/extension-task-item": "^3.13.0",
-    "@tiptap/extension-task-list": "^3.13.0",
-    "@tiptap/extension-underline": "^3.13.0",
-    "@tiptap/react": "^3.13.0",
-    "@tiptap/starter-kit": "^3.13.0",
-    "date-fns": "^4.1.0",
-    "lucide-react": "^0.555.0",
-    "next": "^15.5.6",
-    "react": "^19.1.1",
-    "react-dom": "^19.1.1",
-    "zod": "^4.1.12"
-  },
-  "devDependencies": {
-    "@tailwindcss/postcss": "^4.1.17",
-    "@types/node": "^22.19.1",
-    "@types/react": "^19.2.5",
-    "@types/react-dom": "^19.2.3",
-    "eslint": "^9.39.1",
-    "eslint-config-next": "^15.5.6",
-    "prisma": "^6.19.0",
-    "tailwindcss": "^4.1.17",
-    "typescript": "^5.9.3"
-  }
+    "name":  "nwoke",
+    "version":  "1.0.0",
+    "private":  true,
+    "scripts":  {
+                    "dev":  "next dev",
+                    "build":  "prisma generate \u0026\u0026 next build",
+                    "start":  "next start",
+                    "lint":  "eslint .",
+                    "db:generate":  "prisma generate",
+                    "db:migrate":  "prisma migrate dev",
+                    "db:push":  "prisma db push",
+                    "db:studio":  "prisma studio",
+                    "test":  "vitest run"
+                },
+    "dependencies":  {
+                         "@clerk/nextjs":  "^7.10.11",
+                         "@google/genai":  "^1.30.0",
+                         "@prisma/client":  "^6.19.0",
+                         "@tiptap/extension-highlight":  "^3.13.0",
+                         "@tiptap/extension-placeholder":  "^3.13.0",
+                         "@tiptap/extension-task-item":  "^3.13.0",
+                         "@tiptap/extension-task-list":  "^3.13.0",
+                         "@tiptap/extension-underline":  "^3.13.0",
+                         "@tiptap/react":  "^3.13.0",
+                         "@tiptap/starter-kit":  "^3.13.0",
+                         "date-fns":  "^4.1.0",
+                         "lucide-react":  "^0.555.0",
+                         "next":  "^15.5.6",
+                         "react":  "^19.1.1",
+                         "react-dom":  "^19.1.1",
+                         "zod":  "^4.1.12"
+                     },
+    "devDependencies":  {
+                            "@eslint/eslintrc":  "^3.3.7",
+                            "@tailwindcss/postcss":  "^4.1.17",
+                            "@types/node":  "^22.19.1",
+                            "@types/react":  "^19.2.5",
+                            "@types/react-dom":  "^19.2.3",
+                            "eslint":  "^9.39.1",
+                            "eslint-config-next":  "^15.5.6",
+                            "prisma":  "^6.19.0",
+                            "tailwindcss":  "^4.1.17",
+                            "typescript":  "^5.9.3",
+                            "vitest":  "^5.1.2"
+                        },
+    "overrides":  {
+                      "@prisma/config":  {
+                                             "deepmerge-ts":  "^8.0.2",
+                                             "effect":  "^3.22.1"
+                                         },
+                      "postcss":  "^8.5.34"
+                  }
 }

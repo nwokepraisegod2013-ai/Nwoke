@@ -1,10 +1,10 @@
-﻿"use client";
+"use client";
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Folder, FolderOpen, Plus, Pencil, Trash2, FileText,
-  LoaderCircle, X, Check, MoreHorizontal, Search,
+  LoaderCircle, X, Check, Search,
   ChevronDown, ArrowUpRight
 } from "lucide-react";
 

@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 enum SharePermission {
@@ -18,6 +19,37 @@ enum ActivityType {
   NOTE_DELETED
   NOTE_SHARED
   AI_REQUESTED
+  NOTE_COMMENTED
+}
+
+enum FinanceTransactionType {
+  INCOME
+  EXPENSE
+}
+
+enum FinanceAccountType {
+  CASH
+  BANK
+  MOBILE_WALLET
+  OTHER
+}
+
+enum FinanceCategoryType {
+  INCOME
+  EXPENSE
+}
+
+enum BusinessMilestoneStatus {
+  PLANNED
+  IN_PROGRESS
+  COMPLETED
+  BLOCKED
+}
+
+enum BusinessWorkspaceRole {
+  ADMIN
+  MANAGER
+  MEMBER
 }
 
 model User {
@@ -30,7 +62,16 @@ model User {
   notes      Note[]
   folders    Folder[]
   activities Activity[]
+  noteComments NoteComment[]
   businesses BusinessWorkspace[]
+
+  businessMemberships        BusinessWorkspaceMember[]
+  businessInvitationsCreated BusinessWorkspaceInvitation[] @relation("BusinessInvitationCreator")
+
+  financeAccounts     FinanceAccount[]
+  financeCategories   FinanceCategory[]
+  financeTransactions FinanceTransaction[]
+  financeBudgets      FinanceBudget[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -42,9 +83,10 @@ model Note {
   content   Json
   plainText String @default("")
 
-  isFavorite Boolean @default(false)
-  isArchived Boolean @default(false)
-  isDeleted  Boolean @default(false)
+  isFavorite Boolean   @default(false)
+  isArchived Boolean   @default(false)
+  isDeleted  Boolean   @default(false)
+  deletedAt  DateTime?
 
   ownerId String
   owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
@@ -52,8 +94,10 @@ model Note {
   folderId String?
   folder   Folder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
 
-  versions NoteVersion[]
-  shares   NoteShare[]
+  versions            NoteVersion[]
+  shares              NoteShare[]
+  financeTransactions FinanceTransaction[]
+  comments NoteComment[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -82,6 +126,7 @@ model NoteVersion {
   noteId String
   note   Note   @relation(fields: [noteId], references: [id], onDelete: Cascade)
 
+  title     String?
   content   Json
   plainText String
 
@@ -128,7 +173,13 @@ model BusinessWorkspace {
   ownerId String
   owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
 
-  projects BusinessProject[]
+  projects            BusinessProject[]
+  members             BusinessWorkspaceMember[]
+  invitations         BusinessWorkspaceInvitation[]
+  financeAccounts     FinanceAccount[]
+  financeCategories   FinanceCategory[]
+  financeTransactions FinanceTransaction[]
+  financeBudgets      FinanceBudget[]
 
   createdAt DateTime @default(now())
 }
@@ -141,7 +192,8 @@ model BusinessProject {
   workspaceId String
   workspace   BusinessWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
 
-  tasks BusinessTask[]
+  tasks      BusinessTask[]
+  milestones BusinessMilestone[]
 
   createdAt DateTime @default(now())
 }
@@ -156,4 +208,185 @@ model BusinessTask {
   project   BusinessProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   createdAt DateTime @default(now())
+}
+
+model BusinessMilestone {
+  id          String                  @id @default(cuid())
+  title       String
+  description String?
+  status      BusinessMilestoneStatus @default(PLANNED)
+  dueDate     DateTime?
+  completedAt DateTime?
+
+  projectId String
+  project   BusinessProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([projectId, status])
+  @@index([projectId, dueDate])
+}
+
+model FinanceAccount {
+  id             String             @id @default(cuid())
+  name           String
+  type           FinanceAccountType @default(CASH)
+  currency       String             @default("NGN")
+  openingBalance Decimal            @default(0) @db.Decimal(18, 2)
+  description    String?
+  isArchived     Boolean            @default(false)
+
+  ownerId String
+  owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  workspaceId String?
+  workspace   BusinessWorkspace? @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  transactions FinanceTransaction[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([ownerId, isArchived])
+  @@index([workspaceId, isArchived])
+}
+
+model FinanceCategory {
+  id    String              @id @default(cuid())
+  name  String
+  type  FinanceCategoryType
+  color String              @default("#3157D5")
+
+  ownerId String
+  owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  workspaceId String?
+  workspace   BusinessWorkspace? @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  transactions FinanceTransaction[]
+  budgets      FinanceBudget[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([ownerId, type])
+  @@index([workspaceId, type])
+}
+
+model FinanceTransaction {
+  id            String                 @id @default(cuid())
+  type          FinanceTransactionType
+  amount        Decimal                @db.Decimal(18, 2)
+  currency      String                 @default("NGN")
+  description   String
+  reference     String?
+  occurredAt    DateTime               @default(now())
+  attachmentUrl String?
+
+  ownerId String
+  owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  accountId String?
+  account   FinanceAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+
+  categoryId String?
+  category   FinanceCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  workspaceId String?
+  workspace   BusinessWorkspace? @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  noteId String?
+  note   Note?   @relation(fields: [noteId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([ownerId, occurredAt])
+  @@index([ownerId, type, occurredAt])
+  @@index([accountId, occurredAt])
+  @@index([workspaceId, occurredAt])
+  @@index([categoryId, occurredAt])
+}
+
+model FinanceBudget {
+  id        String   @id @default(cuid())
+  name      String
+  amount    Decimal  @db.Decimal(18, 2)
+  currency  String   @default("NGN")
+  startDate DateTime
+  endDate   DateTime
+
+  ownerId String
+  owner   User   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  workspaceId String?
+  workspace   BusinessWorkspace? @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+
+  categoryId String?
+  category   FinanceCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([ownerId, startDate, endDate])
+  @@index([workspaceId, startDate, endDate])
+}
+
+model BusinessWorkspaceMember {
+  id          String                @id @default(cuid())
+  workspaceId String
+  userId      String
+  role        BusinessWorkspaceRole @default(MEMBER)
+
+  workspace BusinessWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([workspaceId, userId])
+  @@index([userId, role])
+  @@index([workspaceId, role])
+}
+
+model BusinessWorkspaceInvitation {
+  id          String                @id @default(cuid())
+  workspaceId String
+  email       String
+  role        BusinessWorkspaceRole
+  tokenHash   String                @unique
+  invitedById String
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+
+  workspace BusinessWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invitedBy User              @relation("BusinessInvitationCreator", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([workspaceId, email])
+  @@index([email, expiresAt])
+  @@index([workspaceId, acceptedAt])
+}
+model NoteComment {
+  id        String   @id @default(cuid())
+  content   String   @db.Text
+  editedAt  DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  noteId String
+  note   Note   @relation(fields: [noteId], references: [id], onDelete: Cascade)
+
+  authorId String
+  author   User   @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  parentId String?
+  parent   NoteComment?  @relation("NoteCommentReplies", fields: [parentId], references: [id], onDelete: SetNull)
+  replies  NoteComment[] @relation("NoteCommentReplies")
+
+  @@index([noteId, createdAt])
+  @@index([authorId, createdAt])
+  @@index([parentId])
 }
