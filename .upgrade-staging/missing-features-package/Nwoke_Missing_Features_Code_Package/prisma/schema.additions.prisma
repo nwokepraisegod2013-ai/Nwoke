@@ -1,0 +1,135 @@
+// ADDITIVE SCHEMA FRAGMENT — merge into prisma/schema.prisma manually.
+// Also add the relation fields shown in INTEGRATION_CHECKLIST.md to existing models.
+
+enum BusinessTaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum FinanceRecurringFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+model NoteTag {
+  id        String   @id @default(cuid())
+  name      String
+  color     String   @default("#64748b")
+  ownerId   String
+  owner     User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  notes     NoteTagLink[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([ownerId, name])
+  @@index([ownerId, createdAt])
+}
+
+model NoteTagLink {
+  noteId String
+  tagId  String
+  note   Note @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  tag    NoteTag @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([noteId, tagId])
+  @@index([tagId])
+}
+
+model NoteAttachment {
+  id          String   @id @default(cuid())
+  noteId      String
+  note        Note     @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  ownerId     String
+  owner       User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  fileName    String
+  mimeType    String
+  byteSize    Int
+  storageKey  String   @unique
+  createdAt   DateTime @default(now())
+
+  @@index([noteId, createdAt])
+  @@index([ownerId, createdAt])
+}
+
+model FinanceAuditLog {
+  id          String   @id @default(cuid())
+  ownerId     String
+  owner       User     @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  workspaceId String?
+  action      String
+  entityType  String
+  entityId    String
+  before      Json?
+  after       Json?
+  createdAt   DateTime @default(now())
+
+  @@index([ownerId, createdAt])
+  @@index([workspaceId, createdAt])
+  @@index([entityType, entityId, createdAt])
+}
+
+model FinanceRecurringRule {
+  id          String                    @id @default(cuid())
+  ownerId     String
+  owner       User                      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  workspaceId String?
+  frequency   FinanceRecurringFrequency
+  interval    Int                       @default(1)
+  amount      Decimal                   @db.Decimal(18, 2)
+  currency    String                    @default("NGN")
+  type        FinanceTransactionType
+  description String
+  categoryId  String?
+  accountId   String?
+  startsAt    DateTime
+  endsAt      DateTime?
+  nextRunAt   DateTime
+  lastRunAt   DateTime?
+  isActive    Boolean                   @default(true)
+  createdAt   DateTime                  @default(now())
+  updatedAt   DateTime                  @updatedAt
+
+  @@index([ownerId, isActive, nextRunAt])
+  @@index([workspaceId, isActive, nextRunAt])
+}
+
+model BusinessTaskDependency {
+  id            String @id @default(cuid())
+  taskId        String
+  dependsOnId   String
+  createdAt     DateTime @default(now())
+
+  @@unique([taskId, dependsOnId])
+  @@index([dependsOnId])
+}
+
+// Merge the following fields into the existing BusinessProject model:
+// description String?
+// objective   String? @db.Text
+// startDate   DateTime?
+// endDate     DateTime?
+// budget      Decimal? @db.Decimal(18, 2)
+// ownerUserId String?
+// archivedAt  DateTime?
+//
+// Merge the following fields into the existing BusinessTask model:
+// description String? @db.Text
+// priority    BusinessTaskPriority @default(MEDIUM)
+// assigneeId  String?
+// completedAt DateTime?
+// archivedAt  DateTime?
+//
+// Add relation fields to existing models:
+// User: noteTags NoteTag[], noteAttachments NoteAttachment[],
+//       financeAuditLogs FinanceAuditLog[],
+//       recurringFinanceRules FinanceRecurringRule[]
+// Note: tags NoteTagLink[], attachments NoteAttachment[]
+// BusinessProject: (no new relation needed for scalar metadata)
+// BusinessTask: (dependency relations require explicit named self-relations;
+//                see integration checklist before enabling dependency model)
+// BusinessWorkspace: (optional recurring rule relation if workspace rules are needed)

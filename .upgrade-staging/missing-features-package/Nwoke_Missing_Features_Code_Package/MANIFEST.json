@@ -1,0 +1,33 @@
+{
+  "package": "Nwoke Missing Features Code Package",
+  "repository": "nwokepraisegod2013-ai/Nwoke",
+  "branch": "feature/product-ready-upgrade",
+  "audited_commit": "852491c557a371c2f41e386f1aaefd5b37862dfd",
+  "contains_source_code": true,
+  "contains_prisma_additions": true,
+  "contains_postgresql_migration": true,
+  "contains_tests": true,
+  "runs_migrations_automatically": false,
+  "does_not_include_environment_secrets": true,
+  "limitations": [
+    "Not every listed feature is fully implemented end-to-end in this package.",
+    "UI wiring and existing route coordination are required.",
+    "Object storage provider and background scheduler require deployment choices.",
+    "Finance transfers, invoicing, reconciliation and double-entry ledger are not fully implemented."
+  ],
+  "files": [
+    "README.md",
+    "prisma/schema.additions.prisma",
+    "src/lib/product-upgrade/business-validation.ts",
+    "src/lib/product-upgrade/business-write.ts",
+    "src/lib/product-upgrade/note-tags.ts",
+    "src/lib/product-upgrade/recurrence.ts",
+    "src/lib/product-upgrade/finance-audit.ts",
+    "src/lib/product-upgrade/__tests__/recurrence.test.ts",
+    "prisma/migrations/20261205090000_nwoke_missing_features/migration.sql",
+    "integration/INTEGRATION_CHECKLIST.md",
+    "scripts/Apply-NwokeUpgrade.ps1",
+    "scripts/Validate-NwokeUpgrade.ps1",
+    "AUDIT_FINDINGS.md"
+  ]
+}
