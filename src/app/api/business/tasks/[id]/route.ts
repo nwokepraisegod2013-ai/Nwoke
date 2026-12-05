@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
-import { getBusinessWorkspaceAccess } from "@/lib/business-access";
+import {
+  getBusinessWorkspaceAccessInTransaction,
+  withBusinessWorkspaceLock,
+} from "@/lib/business-access";
 
 const schema = z.object({
   title: z.string().trim().min(2).max(200).optional(),
@@ -33,22 +36,6 @@ export async function PATCH(req: Request, { params }: Context) {
       return NextResponse.json({ error: "Task not found." }, { status: 404 });
     }
 
-    const access = await getBusinessWorkspaceAccess(
-      user.id,
-      existing.project.workspaceId
-    );
-
-    if (!access) {
-      return NextResponse.json({ error: "Task not found." }, { status: 404 });
-    }
-
-    if (!access.canManageTasks) {
-      return NextResponse.json(
-        { error: "You do not have permission to update this task." },
-        { status: 403 }
-      );
-    }
-
     const body = await req.json().catch(() => null);
     const parsed = schema.safeParse(body);
 
@@ -63,16 +50,64 @@ export async function PATCH(req: Request, { params }: Context) {
       ...(parsed.data.title !== undefined ? { title: parsed.data.title } : {}),
       ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
       ...(parsed.data.dueDate !== undefined
-        ? { dueDate: parsed.data.dueDate ? new Date(parsed.data.dueDate) : null }
+        ? {
+            dueDate: parsed.data.dueDate
+              ? new Date(parsed.data.dueDate)
+              : null,
+          }
         : {}),
     };
 
-    const task = await prisma.businessTask.update({
-      where: { id },
-      data,
-    });
+    const result = await withBusinessWorkspaceLock(
+      existing.project.workspaceId,
+      async (tx) => {
+        const currentTask = await tx.businessTask.findFirst({
+          where: {
+            id,
+            project: { workspaceId: existing.project.workspaceId },
+          },
+          select: { id: true },
+        });
 
-    return NextResponse.json({ task });
+        if (!currentTask) {
+          return { kind: "not-found" as const };
+        }
+
+        const access = await getBusinessWorkspaceAccessInTransaction(
+          tx,
+          user.id,
+          existing.project.workspaceId
+        );
+
+        if (!access) {
+          return { kind: "not-found" as const };
+        }
+
+        if (!access.canManageTasks) {
+          return { kind: "forbidden" as const };
+        }
+
+        const task = await tx.businessTask.update({
+          where: { id: currentTask.id },
+          data,
+        });
+
+        return { kind: "updated" as const, task };
+      }
+    );
+
+    if (!result.locked || result.value.kind === "not-found") {
+      return NextResponse.json({ error: "Task not found." }, { status: 404 });
+    }
+
+    if (result.value.kind === "forbidden") {
+      return NextResponse.json(
+        { error: "You do not have permission to update this task." },
+        { status: 403 }
+      );
+    }
+
+    return NextResponse.json({ task: result.value.task });
   } catch {
     return NextResponse.json(
       { error: "Unable to update task." },
@@ -102,23 +137,51 @@ export async function DELETE(_req: Request, { params }: Context) {
       return NextResponse.json({ error: "Task not found." }, { status: 404 });
     }
 
-    const access = await getBusinessWorkspaceAccess(
-      user.id,
-      existing.project.workspaceId
+    const result = await withBusinessWorkspaceLock(
+      existing.project.workspaceId,
+      async (tx) => {
+        const currentTask = await tx.businessTask.findFirst({
+          where: {
+            id,
+            project: { workspaceId: existing.project.workspaceId },
+          },
+          select: { id: true },
+        });
+
+        if (!currentTask) {
+          return { kind: "not-found" as const };
+        }
+
+        const access = await getBusinessWorkspaceAccessInTransaction(
+          tx,
+          user.id,
+          existing.project.workspaceId
+        );
+
+        if (!access) {
+          return { kind: "not-found" as const };
+        }
+
+        if (!access.canManageTasks) {
+          return { kind: "forbidden" as const };
+        }
+
+        await tx.businessTask.delete({ where: { id: currentTask.id } });
+
+        return { kind: "deleted" as const };
+      }
     );
 
-    if (!access) {
+    if (!result.locked || result.value.kind === "not-found") {
       return NextResponse.json({ error: "Task not found." }, { status: 404 });
     }
 
-    if (!access.canManageTasks) {
+    if (result.value.kind === "forbidden") {
       return NextResponse.json(
         { error: "You do not have permission to delete this task." },
         { status: 403 }
       );
     }
-
-    await prisma.businessTask.delete({ where: { id } });
 
     return NextResponse.json({ success: true });
   } catch {

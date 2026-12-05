@@ -17,3 +17,6 @@ Thumbs.db
 *.before-clerk-upgrade
 
 tsconfig.tsbuildinfo
+
+# Local upgrade scripts and safety backups
+.upgrade-staging/

@@ -1,8 +1,9 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import { resolveFinanceScope } from "@/lib/finance-scope";
+import { withFinanceWriteScope } from "@/lib/finance-write";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -54,23 +55,6 @@ export async function PATCH(req: Request, { params }: RouteContext) {
 
     if (!access) return errorResponse("Account not found.", 404);
 
-    if (!access.scope.canManage) {
-      return errorResponse(
-        "You can view this workspace's finances but cannot modify its accounts.",
-        403
-      );
-    }
-
-    const existing = await prisma.financeAccount.findFirst({
-      where: {
-        id,
-        ownerId: access.scope.ownerId,
-        workspaceId: access.scope.workspaceId,
-      },
-    });
-
-    if (!existing) return errorResponse("Account not found.", 404);
-
     const body = await req.json().catch(() => null);
     const parsed = updateSchema.safeParse(body);
 
@@ -78,39 +62,58 @@ export async function PATCH(req: Request, { params }: RouteContext) {
       return errorResponse("Invalid account update.");
     }
 
-    const account = await prisma.$transaction(async (tx) => {
-      const lockedAccounts = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT "id"
-        FROM "FinanceAccount"
-        WHERE "id" = ${existing.id}
-        FOR UPDATE
-      `;
+    const result = await withFinanceWriteScope(
+      user.id,
+      access.record.workspaceId,
+      async (tx, scope) => {
+        const lockedAccounts = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT "id"
+          FROM "FinanceAccount"
+          WHERE "id" = ${access.record.id}
+          FOR UPDATE
+        `;
 
-      if (lockedAccounts.length === 0) {
-        return null;
+        if (lockedAccounts.length === 0) {
+          return { kind: "missing" as const };
+        }
+
+        const currentAccount = await tx.financeAccount.findFirst({
+          where: {
+            id: access.record.id,
+            ownerId: scope.ownerId,
+            workspaceId: scope.workspaceId,
+          },
+        });
+
+        if (!currentAccount) {
+          return { kind: "missing" as const };
+        }
+
+        const account = await tx.financeAccount.update({
+          where: { id: currentAccount.id },
+          data: parsed.data,
+        });
+
+        return { kind: "updated" as const, account };
       }
+    );
 
-      const currentAccount = await tx.financeAccount.findFirst({
-        where: {
-          id: existing.id,
-          ownerId: access.scope.ownerId,
-          workspaceId: access.scope.workspaceId,
-        },
-      });
-
-      if (!currentAccount) {
-        return null;
-      }
-
-      return tx.financeAccount.update({
-        where: { id: currentAccount.id },
-        data: parsed.data,
-      });
-    });
-
-    if (!account) {
+    if (result.status === "not-found") {
       return errorResponse("Account not found.", 404);
     }
+
+    if (result.status === "forbidden") {
+      return errorResponse(
+        "You can view this workspace's finances but cannot modify its accounts.",
+        403
+      );
+    }
+
+    if (result.value.kind === "missing") {
+      return errorResponse("Account not found.", 404);
+    }
+
+    const account = result.value.account;
 
     return NextResponse.json({
       account: {
@@ -133,64 +136,59 @@ export async function DELETE(_req: Request, { params }: RouteContext) {
 
     if (!access) return errorResponse("Account not found.", 404);
 
-    if (!access.scope.canManage) {
+    const result = await withFinanceWriteScope(
+      user.id,
+      access.record.workspaceId,
+      async (tx, scope) => {
+        const lockedAccounts = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT "id"
+          FROM "FinanceAccount"
+          WHERE "id" = ${access.record.id}
+            AND "ownerId" = ${scope.ownerId}
+            AND "workspaceId" IS NOT DISTINCT FROM ${scope.workspaceId}
+          FOR UPDATE
+        `;
+
+        if (lockedAccounts.length === 0) {
+          return { kind: "missing" as const };
+        }
+
+        const transactionCount = await tx.financeTransaction.count({
+          where: {
+            ownerId: scope.ownerId,
+            workspaceId: scope.workspaceId,
+            accountId: access.record.id,
+          },
+        });
+
+        if (transactionCount > 0) {
+          return { kind: "has-history" as const };
+        }
+
+        await tx.financeAccount.delete({
+          where: { id: access.record.id },
+        });
+
+        return { kind: "deleted" as const };
+      }
+    );
+
+    if (result.status === "not-found") {
+      return errorResponse("Account not found.", 404);
+    }
+
+    if (result.status === "forbidden") {
       return errorResponse(
         "You can view this workspace's finances but cannot delete its accounts.",
         403
       );
     }
 
-    const where = {
-      id,
-      ownerId: access.scope.ownerId,
-      workspaceId: access.scope.workspaceId,
-    };
-
-    const account = await prisma.financeAccount.findFirst({
-      where,
-      select: { id: true },
-    });
-
-    if (!account) return errorResponse("Account not found.", 404);
-
-    const result = await prisma.$transaction(async (tx) => {
-      const lockedAccounts = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT "id"
-        FROM "FinanceAccount"
-        WHERE "id" = ${account.id}
-          AND "ownerId" = ${access.scope.ownerId}
-          AND "workspaceId" IS NOT DISTINCT FROM ${access.scope.workspaceId}
-        FOR UPDATE
-      `;
-
-      if (lockedAccounts.length === 0) {
-        return { kind: "missing" as const };
-      }
-
-      const transactionCount = await tx.financeTransaction.count({
-        where: {
-          ownerId: access.scope.ownerId,
-          workspaceId: access.scope.workspaceId,
-          accountId: account.id,
-        },
-      });
-
-      if (transactionCount > 0) {
-        return { kind: "has-history" as const };
-      }
-
-      await tx.financeAccount.delete({
-        where: { id: account.id },
-      });
-
-      return { kind: "deleted" as const };
-    });
-
-    if (result.kind === "missing") {
+    if (result.value.kind === "missing") {
       return errorResponse("Account not found.", 404);
     }
 
-    if (result.kind === "has-history") {
+    if (result.value.kind === "has-history") {
       return errorResponse(
         "This account has transaction history. Archive it instead of deleting it.",
         409

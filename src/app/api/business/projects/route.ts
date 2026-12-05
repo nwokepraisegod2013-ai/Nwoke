@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
-import { getBusinessWorkspaceAccess } from "@/lib/business-access";
+import {
+  getBusinessWorkspaceAccessInTransaction,
+  withBusinessWorkspaceLock,
+} from "@/lib/business-access";
 
 const schema = z.object({
   name: z.string().trim().min(2).max(120),
@@ -58,31 +61,55 @@ export async function POST(req: Request) {
       );
     }
 
-    const access = await getBusinessWorkspaceAccess(
-      user.id,
-      parsed.data.workspaceId
+    const { name, workspaceId } = parsed.data;
+
+    const result = await withBusinessWorkspaceLock(
+      workspaceId,
+      async (tx) => {
+        const access = await getBusinessWorkspaceAccessInTransaction(
+          tx,
+          user.id,
+          workspaceId
+        );
+
+        if (!access) {
+          return { status: "not_found" as const };
+        }
+
+        if (!access.canManageProjects) {
+          return { status: "forbidden" as const };
+        }
+
+        const project = await tx.businessProject.create({
+          data: { name, workspaceId },
+          include: { tasks: true },
+        });
+
+        return { status: "created" as const, project };
+      }
     );
 
-    if (!access) {
-      return NextResponse.json({ error: "Workspace not found." }, { status: 404 });
+    if (!result.locked || result.value.status === "not_found") {
+      return NextResponse.json(
+        { error: "Workspace not found." },
+        { status: 404 }
+      );
     }
 
-    if (!access.canManageProjects) {
+    if (result.value.status === "forbidden") {
       return NextResponse.json(
-        { error: "You do not have permission to create projects in this workspace." },
+        {
+          error:
+            "You do not have permission to create projects in this workspace.",
+        },
         { status: 403 }
       );
     }
 
-    const project = await prisma.businessProject.create({
-      data: {
-        name: parsed.data.name,
-        workspaceId: parsed.data.workspaceId,
-      },
-      include: { tasks: true },
-    });
-
-    return NextResponse.json({ project }, { status: 201 });
+    return NextResponse.json(
+      { project: result.value.project },
+      { status: 201 }
+    );
   } catch {
     return NextResponse.json(
       { error: "Unable to create project." },

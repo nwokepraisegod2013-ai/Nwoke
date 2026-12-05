@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
-import { getBusinessWorkspaceAccess } from "@/lib/business-access";
+import {
+  getBusinessWorkspaceAccessInTransaction,
+  withBusinessWorkspaceLock,
+} from "@/lib/business-access";
 
 const schema = z.object({
   title: z.string().trim().min(2).max(200),
@@ -36,30 +39,69 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Project not found." }, { status: 404 });
     }
 
-    const access = await getBusinessWorkspaceAccess(user.id, project.workspaceId);
+    const result = await withBusinessWorkspaceLock(
+      project.workspaceId,
+      async (tx) => {
+        const currentProject = await tx.businessProject.findFirst({
+          where: {
+            id: project.id,
+            workspaceId: project.workspaceId,
+          },
+          select: { id: true },
+        });
 
-    if (!access) {
+        if (!currentProject) {
+          return { kind: "not-found" as const };
+        }
+
+        const access = await getBusinessWorkspaceAccessInTransaction(
+          tx,
+          user.id,
+          project.workspaceId
+        );
+
+        if (!access) {
+          return { kind: "not-found" as const };
+        }
+
+        if (!access.canManageTasks) {
+          return { kind: "forbidden" as const };
+        }
+
+        const task = await tx.businessTask.create({
+          data: {
+            title: parsed.data.title,
+            projectId: currentProject.id,
+            ...(parsed.data.dueDate !== undefined
+              ? {
+                  dueDate: parsed.data.dueDate
+                    ? new Date(parsed.data.dueDate)
+                    : null,
+                }
+              : {}),
+          },
+        });
+
+        return { kind: "created" as const, task };
+      }
+    );
+
+    if (!result.locked) {
       return NextResponse.json({ error: "Project not found." }, { status: 404 });
     }
 
-    if (!access.canManageTasks) {
+    if (result.value.kind === "not-found") {
+      return NextResponse.json({ error: "Project not found." }, { status: 404 });
+    }
+
+    if (result.value.kind === "forbidden") {
       return NextResponse.json(
         { error: "You do not have permission to create tasks in this workspace." },
         { status: 403 }
       );
     }
 
-    const task = await prisma.businessTask.create({
-      data: {
-        title: parsed.data.title,
-        projectId: project.id,
-        ...(parsed.data.dueDate !== undefined
-          ? { dueDate: parsed.data.dueDate ? new Date(parsed.data.dueDate) : null }
-          : {}),
-      },
-    });
-
-    return NextResponse.json({ task }, { status: 201 });
+    return NextResponse.json({ task: result.value.task }, { status: 201 });
   } catch {
     return NextResponse.json(
       { error: "Unable to create task." },

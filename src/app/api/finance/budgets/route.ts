@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import {
   FinanceCategoryType,
   FinanceTransactionType,
@@ -8,6 +8,7 @@ import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import { resolveFinanceScope } from "@/lib/finance-scope";
+import { withFinanceWriteScope } from "@/lib/finance-write";
 
 const amountSchema = z
   .string()
@@ -126,54 +127,67 @@ export async function POST(req: Request) {
     }
 
     const data = parsed.data;
-    const scope = await resolveFinanceScope(user.id, data.workspaceId);
 
-    if (!scope) {
+    const result = await withFinanceWriteScope(
+      user.id,
+      data.workspaceId ?? null,
+      async (tx, scope) => {
+        if (data.categoryId) {
+          const category = await tx.financeCategory.findFirst({
+            where: {
+              id: data.categoryId,
+              ownerId: scope.ownerId,
+              workspaceId: scope.workspaceId,
+              type: FinanceCategoryType.EXPENSE,
+            },
+            select: { id: true },
+          });
+
+          if (!category) {
+            return { kind: "invalid-category" as const };
+          }
+        }
+
+        const budget = await tx.financeBudget.create({
+          data: {
+            ownerId: scope.ownerId,
+            workspaceId: scope.workspaceId,
+            name: data.name,
+            amount: new Prisma.Decimal(data.amount),
+            currency: data.currency,
+            startDate: data.startDate,
+            endDate: data.endDate,
+            categoryId: data.categoryId || null,
+          },
+          include: {
+            category: { select: { id: true, name: true, color: true } },
+            workspace: { select: { id: true, name: true } },
+          },
+        });
+
+        return { kind: "created" as const, budget };
+      }
+    );
+
+    if (result.status === "not-found") {
       return errorResponse("Workspace not found or access denied.", 404);
     }
 
-    if (!scope.canManage) {
+    if (result.status === "forbidden") {
       return errorResponse(
         "You can view this workspace's finances but cannot create budgets.",
         403
       );
     }
 
-    if (data.categoryId) {
-      const category = await prisma.financeCategory.findFirst({
-        where: {
-          id: data.categoryId,
-          ownerId: scope.ownerId,
-          workspaceId: scope.workspaceId,
-          type: FinanceCategoryType.EXPENSE,
-        },
-        select: { id: true },
-      });
-
-      if (!category) {
-        return errorResponse(
-          "The selected expense category does not exist in this finance scope.",
-          400
-        );
-      }
+    if (result.value.kind === "invalid-category") {
+      return errorResponse(
+        "The selected expense category does not exist in this finance scope.",
+        400
+      );
     }
 
-    const budget = await prisma.financeBudget.create({
-      data: {
-        ownerId: scope.ownerId,
-        workspaceId: scope.workspaceId,
-        name: data.name,
-        amount: new Prisma.Decimal(data.amount),
-        currency: data.currency,
-        startDate: data.startDate,
-        endDate: data.endDate,
-        categoryId: data.categoryId || null,
-      },
-      include: {
-        category: { select: { id: true, name: true, color: true } },
-        workspace: { select: { id: true, name: true } },
-      },
-    });
+    const budget = result.value.budget;
 
     return NextResponse.json({
       budget: {

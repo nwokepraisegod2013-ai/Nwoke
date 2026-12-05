@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
-import { getBusinessWorkspaceAccess } from "@/lib/business-access";
+import {
+  getBusinessWorkspaceAccessInTransaction,
+  withBusinessWorkspaceLock,
+} from "@/lib/business-access";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -14,42 +17,94 @@ export async function DELETE(_req: Request, context: RouteContext) {
 
     const { id } = await context.params;
 
-    const invitation = await prisma.businessWorkspaceInvitation.findUnique({
+    const locator = await prisma.businessWorkspaceInvitation.findUnique({
       where: { id },
-      select: {
-        id: true,
-        workspaceId: true,
-        acceptedAt: true,
-      },
+      select: { workspaceId: true },
     });
 
-    if (!invitation || invitation.acceptedAt) {
-      return NextResponse.json({ error: "Pending invitation not found." }, { status: 404 });
+    if (!locator) {
+      return NextResponse.json(
+        { error: "Pending invitation not found." },
+        { status: 404 }
+      );
     }
 
-    const access = await getBusinessWorkspaceAccess(user.id, invitation.workspaceId);
+    const result = await withBusinessWorkspaceLock(
+      locator.workspaceId,
+      async (tx) => {
+        const invitation = await tx.businessWorkspaceInvitation.findFirst({
+          where: {
+            id,
+            workspaceId: locator.workspaceId,
+            acceptedAt: null,
+          },
+          select: { id: true },
+        });
 
-    if (!access) {
-      return NextResponse.json({ error: "Workspace not found." }, { status: 404 });
+        if (!invitation) {
+          return { kind: "invitation-not-found" as const };
+        }
+
+        const access = await getBusinessWorkspaceAccessInTransaction(
+          tx,
+          user.id,
+          locator.workspaceId
+        );
+
+        if (!access) {
+          return { kind: "workspace-not-found" as const };
+        }
+
+        if (!access.canManageMembers) {
+          return { kind: "forbidden" as const };
+        }
+
+        const cancelled = await tx.businessWorkspaceInvitation.deleteMany({
+          where: {
+            id: invitation.id,
+            workspaceId: locator.workspaceId,
+            acceptedAt: null,
+          },
+        });
+
+        if (cancelled.count !== 1) {
+          return { kind: "invitation-not-found" as const };
+        }
+
+        return { kind: "cancelled" as const };
+      }
+    );
+
+    if (!result.locked) {
+      return NextResponse.json(
+        { error: "Workspace not found." },
+        { status: 404 }
+      );
     }
 
-    if (!access.canManageMembers) {
-      return NextResponse.json({ error: "You cannot cancel workspace invitations." }, { status: 403 });
+    switch (result.value.kind) {
+      case "invitation-not-found":
+        return NextResponse.json(
+          { error: "Pending invitation not found." },
+          { status: 404 }
+        );
+      case "workspace-not-found":
+        return NextResponse.json(
+          { error: "Workspace not found." },
+          { status: 404 }
+        );
+      case "forbidden":
+        return NextResponse.json(
+          { error: "You cannot cancel workspace invitations." },
+          { status: 403 }
+        );
+      case "cancelled":
+        return NextResponse.json({ success: true });
     }
-
-    const cancelled = await prisma.businessWorkspaceInvitation.deleteMany({
-      where: {
-        id,
-        acceptedAt: null,
-      },
-    });
-
-    if (cancelled.count !== 1) {
-      return NextResponse.json({ error: "Pending invitation not found." }, { status: 404 });
-    }
-
-    return NextResponse.json({ success: true });
   } catch {
-    return NextResponse.json({ error: "Unable to cancel invitation." }, { status: 500 });
+    return NextResponse.json(
+      { error: "Unable to cancel invitation." },
+      { status: 500 }
+    );
   }
 }

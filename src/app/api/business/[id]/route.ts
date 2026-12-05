@@ -2,8 +2,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
-import { prisma } from "@/lib/prisma";
-import { getBusinessWorkspaceAccess } from "@/lib/business-access";
+import { withBusinessWorkspaceLock, getBusinessWorkspaceAccessInTransaction } from "@/lib/business-access";
 
 const updateSchema = z.object({
   name: z.string().trim().min(2).max(100).optional(),
@@ -23,19 +22,6 @@ export async function PATCH(req: Request, context: RouteContext) {
     }
 
     const { id } = await context.params;
-    const access = await getBusinessWorkspaceAccess(user.id, id);
-
-    if (!access) {
-      return NextResponse.json({ error: "Workspace not found." }, { status: 404 });
-    }
-
-    if (!access.canEditWorkspace) {
-      return NextResponse.json(
-        { error: "You do not have permission to edit this workspace." },
-        { status: 403 }
-      );
-    }
-
     const body = await req.json().catch(() => null);
     const parsed = updateSchema.safeParse(body);
 
@@ -46,18 +32,50 @@ export async function PATCH(req: Request, context: RouteContext) {
       );
     }
 
-    const workspace = await prisma.businessWorkspace.update({
-      where: { id },
-      data: parsed.data,
-      select: {
-        id: true,
-        name: true,
-        description: true,
-        createdAt: true,
-      },
+    const result = await withBusinessWorkspaceLock(id, async (tx) => {
+      const access = await getBusinessWorkspaceAccessInTransaction(
+        tx,
+        user.id,
+        id
+      );
+
+      if (!access) {
+        return { status: "not_found" as const };
+      }
+
+      if (!access.canEditWorkspace) {
+        return { status: "forbidden" as const };
+      }
+
+      const workspace = await tx.businessWorkspace.update({
+        where: { id },
+        data: parsed.data,
+        select: {
+          id: true,
+          name: true,
+          description: true,
+          createdAt: true,
+        },
+      });
+
+      return { status: "updated" as const, workspace };
     });
 
-    return NextResponse.json({ workspace });
+    if (!result.locked || result.value.status === "not_found") {
+      return NextResponse.json(
+        { error: "Workspace not found." },
+        { status: 404 }
+      );
+    }
+
+    if (result.value.status === "forbidden") {
+      return NextResponse.json(
+        { error: "You do not have permission to edit this workspace." },
+        { status: 403 }
+      );
+    }
+
+    return NextResponse.json({ workspace: result.value.workspace });
   } catch {
     return NextResponse.json(
       { error: "Unable to update workspace." },
@@ -74,45 +92,70 @@ export async function DELETE(_req: Request, context: RouteContext) {
     }
 
     const { id } = await context.params;
-    const access = await getBusinessWorkspaceAccess(user.id, id);
 
-    if (!access) {
-      return NextResponse.json({ error: "Workspace not found." }, { status: 404 });
-    }
-
-    if (!access.canDeleteWorkspace) {
-      return NextResponse.json(
-        { error: "Only the workspace owner can delete it." },
-        { status: 403 }
+    const result = await withBusinessWorkspaceLock(id, async (tx) => {
+      const access = await getBusinessWorkspaceAccessInTransaction(
+        tx,
+        user.id,
+        id
       );
-    }
 
-    const financeCounts = await prisma.$transaction([
-      prisma.financeAccount.count({ where: { workspaceId: id } }),
-      prisma.financeCategory.count({ where: { workspaceId: id } }),
-      prisma.financeTransaction.count({ where: { workspaceId: id } }),
-      prisma.financeBudget.count({ where: { workspaceId: id } }),
-    ]);
+      if (!access) {
+        return { status: "not_found" as const };
+      }
 
-    const hasFinanceRecords = financeCounts.some((count) => count > 0);
+      if (!access.canDeleteWorkspace) {
+        return { status: "forbidden" as const };
+      }
 
-    if (hasFinanceRecords) {
-      return NextResponse.json(
-        {
-          error:
-            "This workspace contains financial records. Remove or reassign its finance records before deleting the workspace.",
+      const financeCounts = await Promise.all([
+        tx.financeAccount.count({ where: { workspaceId: id } }),
+        tx.financeCategory.count({ where: { workspaceId: id } }),
+        tx.financeTransaction.count({ where: { workspaceId: id } }),
+        tx.financeBudget.count({ where: { workspaceId: id } }),
+      ]);
+
+      if (financeCounts.some((count) => count > 0)) {
+        return {
+          status: "has_finance_records" as const,
           financeRecords: {
             accounts: financeCounts[0],
             categories: financeCounts[1],
             transactions: financeCounts[2],
             budgets: financeCounts[3],
           },
+        };
+      }
+
+      await tx.businessWorkspace.delete({ where: { id } });
+
+      return { status: "deleted" as const };
+    });
+
+    if (!result.locked || result.value.status === "not_found") {
+      return NextResponse.json(
+        { error: "Workspace not found." },
+        { status: 404 }
+      );
+    }
+
+    if (result.value.status === "forbidden") {
+      return NextResponse.json(
+        { error: "Only the workspace owner can delete it." },
+        { status: 403 }
+      );
+    }
+
+    if (result.value.status === "has_finance_records") {
+      return NextResponse.json(
+        {
+          error:
+            "This workspace contains financial records. Remove or reassign its finance records before deleting the workspace.",
+          financeRecords: result.value.financeRecords,
         },
         { status: 409 }
       );
     }
-
-    await prisma.businessWorkspace.delete({ where: { id } });
 
     return NextResponse.json({ success: true });
   } catch (error) {

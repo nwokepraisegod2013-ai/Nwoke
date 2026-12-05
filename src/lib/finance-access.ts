@@ -1,4 +1,4 @@
-﻿import { BusinessWorkspaceRole } from "@prisma/client";
+﻿import { BusinessWorkspaceRole, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
 export type FinanceWorkspaceAccess = {
@@ -9,11 +9,62 @@ export type FinanceWorkspaceAccess = {
   canManageFinance: boolean;
 };
 
+type FinanceWorkspaceRecord = {
+  id: string;
+  ownerId: string;
+  members: Array<{ role: BusinessWorkspaceRole }>;
+};
+
+export function buildFinanceWorkspaceAccess(
+  workspace: FinanceWorkspaceRecord | null,
+  userId: string
+): FinanceWorkspaceAccess | null {
+  if (!workspace) return null;
+
+  const isOwner = workspace.ownerId === userId;
+  const membershipRole = workspace.members[0]?.role;
+
+  if (!isOwner && !membershipRole) return null;
+
+  const role = isOwner ? "OWNER" : membershipRole!;
+
+  return {
+    workspaceId: workspace.id,
+    workspaceOwnerId: workspace.ownerId,
+    role,
+    canViewFinance: true,
+    canManageFinance:
+      isOwner || role === BusinessWorkspaceRole.ADMIN,
+  };
+}
+
 /**
- * Business finance policy:
- * OWNER and ADMIN can view and manage business finances.
- * MANAGER and MEMBER can view but cannot modify financial records.
- * Non-members have no access.
+ * Reads finance permissions using the caller's active transaction.
+ * Use this when authorization must be revalidated under a workspace lock.
+ */
+export async function getFinanceWorkspaceAccessInTransaction(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  workspaceId: string
+): Promise<FinanceWorkspaceAccess | null> {
+  const workspace = await tx.businessWorkspace.findUnique({
+    where: { id: workspaceId },
+    select: {
+      id: true,
+      ownerId: true,
+      members: {
+        where: { userId },
+        select: { role: true },
+        take: 1,
+      },
+    },
+  });
+
+  return buildFinanceWorkspaceAccess(workspace, userId);
+}
+
+/**
+ * Read-only compatibility wrapper for existing callers.
  */
 export async function getFinanceWorkspaceAccess(
   userId: string,
@@ -32,25 +83,5 @@ export async function getFinanceWorkspaceAccess(
     },
   });
 
-  if (!workspace) {
-    return null;
-  }
-
-  const isOwner = workspace.ownerId === userId;
-  const membershipRole = workspace.members[0]?.role;
-
-  if (!isOwner && !membershipRole) {
-    return null;
-  }
-
-  const role = isOwner ? "OWNER" : membershipRole!;
-
-  return {
-    workspaceId: workspace.id,
-    workspaceOwnerId: workspace.ownerId,
-    role,
-    canViewFinance: true,
-    canManageFinance:
-      isOwner || role === BusinessWorkspaceRole.ADMIN,
-  };
+  return buildFinanceWorkspaceAccess(workspace, userId);
 }

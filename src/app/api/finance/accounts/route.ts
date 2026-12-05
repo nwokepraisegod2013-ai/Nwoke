@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import {
   FinanceAccountType,
   FinanceTransactionType,
@@ -8,6 +8,7 @@ import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import { resolveFinanceScope } from "@/lib/finance-scope";
+import { withFinanceWriteScope } from "@/lib/finance-write";
 
 const moneySchema = z
   .string()
@@ -125,30 +126,35 @@ export async function POST(req: Request) {
     }
 
     const data = parsed.data;
-    const scope = await resolveFinanceScope(user.id, data.workspaceId);
+    const result = await withFinanceWriteScope(
+      user.id,
+      data.workspaceId ?? null,
+      async (tx, scope) =>
+        tx.financeAccount.create({
+          data: {
+            ownerId: scope.ownerId,
+            workspaceId: scope.workspaceId,
+            name: data.name,
+            type: data.type,
+            currency: data.currency,
+            openingBalance: new Prisma.Decimal(data.openingBalance),
+            description: data.description || null,
+          },
+        })
+    );
 
-    if (!scope) {
+    if (result.status === "not-found") {
       return errorResponse("Workspace not found or access denied.", 404);
     }
 
-    if (!scope.canManage) {
+    if (result.status === "forbidden") {
       return errorResponse(
         "You can view this workspace's finances but cannot create accounts.",
         403
       );
     }
 
-    const account = await prisma.financeAccount.create({
-      data: {
-        ownerId: scope.ownerId,
-        workspaceId: scope.workspaceId,
-        name: data.name,
-        type: data.type,
-        currency: data.currency,
-        openingBalance: new Prisma.Decimal(data.openingBalance),
-        description: data.description || null,
-      },
-    });
+    const account = result.value;
 
     return NextResponse.json(
       {

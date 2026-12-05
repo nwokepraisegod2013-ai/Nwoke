@@ -1,9 +1,10 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { FinanceCategoryType, Prisma } from "@prisma/client";
 import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import { resolveFinanceScope } from "@/lib/finance-scope";
+import { withFinanceWriteScope } from "@/lib/finance-write";
 
 const categorySchema = z.object({
   name: z.string().trim().min(2).max(60),
@@ -74,44 +75,60 @@ export async function POST(req: Request) {
     }
 
     const data = parsed.data;
-    const scope = await resolveFinanceScope(user.id, data.workspaceId);
 
-    if (!scope) {
+    const result = await withFinanceWriteScope(
+      user.id,
+      data.workspaceId ?? null,
+      async (tx, scope) => {
+        const existing = await tx.financeCategory.findFirst({
+          where: {
+            ownerId: scope.ownerId,
+            workspaceId: scope.workspaceId,
+            name: { equals: data.name, mode: "insensitive" },
+            type: data.type,
+          },
+          select: { id: true },
+        });
+
+        if (existing) {
+          return { kind: "duplicate" as const };
+        }
+
+        const category = await tx.financeCategory.create({
+          data: {
+            ownerId: scope.ownerId,
+            workspaceId: scope.workspaceId,
+            name: data.name,
+            type: data.type,
+            color: data.color,
+          },
+        });
+
+        return { kind: "created" as const, category };
+      }
+    );
+
+    if (result.status === "not-found") {
       return errorResponse("Workspace not found or access denied.", 404);
     }
 
-    if (!scope.canManage) {
+    if (result.status === "forbidden") {
       return errorResponse(
         "You can view this workspace's finances but cannot create categories.",
         403
       );
     }
 
-    const existing = await prisma.financeCategory.findFirst({
-      where: {
-        ownerId: scope.ownerId,
-        workspaceId: scope.workspaceId,
-        name: { equals: data.name, mode: "insensitive" },
-        type: data.type,
-      },
-      select: { id: true },
-    });
-
-    if (existing) {
-      return errorResponse("A category with this name and type already exists.");
+    if (result.value.kind === "duplicate") {
+      return errorResponse(
+        "A category with this name and type already exists."
+      );
     }
 
-    const category = await prisma.financeCategory.create({
-      data: {
-        ownerId: scope.ownerId,
-        workspaceId: scope.workspaceId,
-        name: data.name,
-        type: data.type,
-        color: data.color,
-      },
-    });
-
-    return NextResponse.json({ category }, { status: 201 });
+    return NextResponse.json(
+      { category: result.value.category },
+      { status: 201 }
+    );
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&

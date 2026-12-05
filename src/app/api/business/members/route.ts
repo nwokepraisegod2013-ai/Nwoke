@@ -7,6 +7,8 @@ import { prisma } from "@/lib/prisma";
 import {
   canAssignWorkspaceRole,
   getBusinessWorkspaceAccess,
+  getBusinessWorkspaceAccessInTransaction,
+  withBusinessWorkspaceLock,
 } from "@/lib/business-access";
 
 const inviteSchema = z.object({
@@ -115,76 +117,6 @@ export async function POST(req: Request) {
     const { workspaceId, role } = parsed.data;
     const email = parsed.data.email.toLowerCase();
 
-    const access = await getBusinessWorkspaceAccess(user.id, workspaceId);
-    if (!access) {
-      return NextResponse.json(
-        { error: "Workspace not found." },
-        { status: 404 }
-      );
-    }
-
-    if (!access.canManageMembers) {
-      return NextResponse.json(
-        { error: "You cannot invite members to this workspace." },
-        { status: 403 }
-      );
-    }
-
-    if (!canAssignWorkspaceRole(access.role, role)) {
-      return NextResponse.json(
-        { error: "You cannot assign that workspace role." },
-        { status: 403 }
-      );
-    }
-
-    const workspace = await prisma.businessWorkspace.findUnique({
-      where: { id: workspaceId },
-      select: {
-        id: true,
-        name: true,
-        owner: { select: { email: true } },
-      },
-    });
-
-    if (!workspace) {
-      return NextResponse.json(
-        { error: "Workspace not found." },
-        { status: 404 }
-      );
-    }
-
-    if (workspace.owner.email?.toLowerCase() === email) {
-      return NextResponse.json(
-        { error: "The workspace owner already has full access." },
-        { status: 409 }
-      );
-    }
-
-    const existingUser = await prisma.user.findFirst({
-      where: { email: { equals: email, mode: "insensitive" } },
-      select: { id: true },
-    });
-
-    if (existingUser) {
-      const existingMembership =
-        await prisma.businessWorkspaceMember.findUnique({
-          where: {
-            workspaceId_userId: {
-              workspaceId,
-              userId: existingUser.id,
-            },
-          },
-          select: { id: true },
-        });
-
-      if (existingMembership) {
-        return NextResponse.json(
-          { error: "This user is already a workspace member." },
-          { status: 409 }
-        );
-      }
-    }
-
     const configuredAppUrl = process.env.NEXT_PUBLIC_APP_URL;
     let appOrigin: string;
 
@@ -219,31 +151,128 @@ export async function POST(req: Request) {
     const tokenHash = createHash("sha256").update(token).digest("hex");
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-    await prisma.$transaction(async (tx) => {
-      await tx.businessWorkspaceInvitation.deleteMany({
-        where: {
-          workspaceId,
-          email,
-          acceptedAt: null,
-        },
-      });
+    const result = await withBusinessWorkspaceLock(
+      workspaceId,
+      async (tx) => {
+        const access = await getBusinessWorkspaceAccessInTransaction(
+          tx,
+          user.id,
+          workspaceId
+        );
 
-      await tx.businessWorkspaceInvitation.create({
-        data: {
-          workspaceId,
-          email,
-          role,
-          tokenHash,
-          invitedById: user.id,
-          expiresAt,
-        },
-      });
-    });
+        if (!access) {
+          return { kind: "not-found" as const };
+        }
 
-    const invitationUrl = new URL(
-      "/business/invitations/accept",
-      appOrigin
+        if (!access.canManageMembers) {
+          return { kind: "forbidden" as const };
+        }
+
+        if (!canAssignWorkspaceRole(access.role, role)) {
+          return { kind: "invalid-role" as const };
+        }
+
+        const workspace = await tx.businessWorkspace.findUnique({
+          where: { id: workspaceId },
+          select: {
+            id: true,
+            name: true,
+            owner: { select: { email: true } },
+          },
+        });
+
+        if (!workspace) {
+          return { kind: "not-found" as const };
+        }
+
+        if (workspace.owner.email?.toLowerCase() === email) {
+          return { kind: "owner-conflict" as const };
+        }
+
+        const existingUser = await tx.user.findFirst({
+          where: { email: { equals: email, mode: "insensitive" } },
+          select: { id: true },
+        });
+
+        if (existingUser) {
+          const existingMembership =
+            await tx.businessWorkspaceMember.findUnique({
+              where: {
+                workspaceId_userId: {
+                  workspaceId,
+                  userId: existingUser.id,
+                },
+              },
+              select: { id: true },
+            });
+
+          if (existingMembership) {
+            return { kind: "member-conflict" as const };
+          }
+        }
+
+        await tx.businessWorkspaceInvitation.deleteMany({
+          where: {
+            workspaceId,
+            email,
+            acceptedAt: null,
+          },
+        });
+
+        await tx.businessWorkspaceInvitation.create({
+          data: {
+            workspaceId,
+            email,
+            role,
+            tokenHash,
+            invitedById: user.id,
+            expiresAt,
+          },
+        });
+
+        return {
+          kind: "created" as const,
+          workspaceName: workspace.name,
+        };
+      }
     );
+
+    if (!result.locked || result.value.kind === "not-found") {
+      return NextResponse.json(
+        { error: "Workspace not found." },
+        { status: 404 }
+      );
+    }
+
+    if (result.value.kind === "forbidden") {
+      return NextResponse.json(
+        { error: "You cannot invite members to this workspace." },
+        { status: 403 }
+      );
+    }
+
+    if (result.value.kind === "invalid-role") {
+      return NextResponse.json(
+        { error: "You cannot assign that workspace role." },
+        { status: 403 }
+      );
+    }
+
+    if (result.value.kind === "owner-conflict") {
+      return NextResponse.json(
+        { error: "The workspace owner already has full access." },
+        { status: 409 }
+      );
+    }
+
+    if (result.value.kind === "member-conflict") {
+      return NextResponse.json(
+        { error: "This user is already a workspace member." },
+        { status: 409 }
+      );
+    }
+
+    const invitationUrl = new URL("/business/invitations/accept", appOrigin);
     invitationUrl.searchParams.set("token", token);
 
     return NextResponse.json(

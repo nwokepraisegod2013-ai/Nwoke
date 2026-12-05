@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
-import { resolveFinanceScope } from "@/lib/finance-scope";
+import { withFinanceWriteScope } from "@/lib/finance-write";
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -18,31 +18,11 @@ function errorResponse(message: string, status = 400) {
   return NextResponse.json({ error: message }, { status });
 }
 
-async function getCategoryScope(userId: string, categoryId: string) {
-  const record = await prisma.financeCategory.findUnique({
+async function getCategoryWorkspaceId(categoryId: string) {
+  return prisma.financeCategory.findUnique({
     where: { id: categoryId },
-    select: {
-      id: true,
-      ownerId: true,
-      workspaceId: true,
-      type: true,
-      name: true,
-    },
+    select: { id: true, workspaceId: true },
   });
-
-  if (!record) return null;
-
-  const scope = await resolveFinanceScope(userId, record.workspaceId);
-
-  if (
-    !scope ||
-    scope.ownerId !== record.ownerId ||
-    scope.workspaceId !== record.workspaceId
-  ) {
-    return null;
-  }
-
-  return { record, scope };
 }
 
 export async function PATCH(req: Request, { params }: RouteContext) {
@@ -51,16 +31,9 @@ export async function PATCH(req: Request, { params }: RouteContext) {
     if (!user) return errorResponse("Unauthorized", 401);
 
     const { id } = await params;
-    const access = await getCategoryScope(user.id, id);
+    const locator = await getCategoryWorkspaceId(id);
 
-    if (!access) return errorResponse("Category not found.", 404);
-
-    if (!access.scope.canManage) {
-      return errorResponse(
-        "You can view this workspace's finances but cannot modify its categories.",
-        403
-      );
-    }
+    if (!locator) return errorResponse("Category not found.", 404);
 
     const body = await req.json().catch(() => null);
     const parsed = updateSchema.safeParse(body);
@@ -69,34 +42,87 @@ export async function PATCH(req: Request, { params }: RouteContext) {
       return errorResponse("Invalid category update.");
     }
 
-    if (parsed.data.name) {
-      const duplicate = await prisma.financeCategory.findFirst({
-        where: {
-          id: { not: id },
-          ownerId: access.scope.ownerId,
-          workspaceId: access.scope.workspaceId,
-          type: access.record.type,
-          name: {
-            equals: parsed.data.name,
-            mode: "insensitive",
-          },
-        },
-        select: { id: true },
-      });
+    const result = await withFinanceWriteScope(
+      user.id,
+      locator.workspaceId,
+      async (tx, scope) => {
+        const lockedCategories = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT "id"
+          FROM "FinanceCategory"
+          WHERE "id" = ${id}
+          FOR UPDATE
+        `;
 
-      if (duplicate) {
-        return errorResponse(
-          "A category with this name and type already exists."
-        );
+        if (lockedCategories.length === 0) {
+          return { kind: "missing" as const };
+        }
+        const current = await tx.financeCategory.findFirst({
+          where: {
+            id,
+            ownerId: scope.ownerId,
+            workspaceId: scope.workspaceId,
+          },
+          select: {
+            id: true,
+            type: true,
+          },
+        });
+
+        if (!current) {
+          return { kind: "missing" as const };
+        }
+
+        if (parsed.data.name) {
+          const duplicate = await tx.financeCategory.findFirst({
+            where: {
+              id: { not: id },
+              ownerId: scope.ownerId,
+              workspaceId: scope.workspaceId,
+              type: current.type,
+              name: {
+                equals: parsed.data.name,
+                mode: "insensitive",
+              },
+            },
+            select: { id: true },
+          });
+
+          if (duplicate) {
+            return { kind: "duplicate" as const };
+          }
+        }
+
+        const category = await tx.financeCategory.update({
+          where: { id: current.id },
+          data: parsed.data,
+        });
+
+        return { kind: "updated" as const, category };
       }
+    );
+
+    if (result.status === "not-found") {
+      return errorResponse("Category not found.", 404);
     }
 
-    const category = await prisma.financeCategory.update({
-      where: { id },
-      data: parsed.data,
-    });
+    if (result.status === "forbidden") {
+      return errorResponse(
+        "You can view this workspace's finances but cannot modify its categories.",
+        403
+      );
+    }
 
-    return NextResponse.json({ category });
+    if (result.value.kind === "missing") {
+      return errorResponse("Category not found.", 404);
+    }
+
+    if (result.value.kind === "duplicate") {
+      return errorResponse(
+        "A category with this name and type already exists."
+      );
+    }
+
+    return NextResponse.json({ category: result.value.category });
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -115,69 +141,82 @@ export async function DELETE(_req: Request, { params }: RouteContext) {
     if (!user) return errorResponse("Unauthorized", 401);
 
     const { id } = await params;
-    const access = await getCategoryScope(user.id, id);
+    const locator = await getCategoryWorkspaceId(id);
 
-    if (!access) return errorResponse("Category not found.", 404);
+    if (!locator) return errorResponse("Category not found.", 404);
 
-    if (!access.scope.canManage) {
-      return errorResponse(
-        "You can view this workspace's finances but cannot delete its categories.",
-        403
-      );
-    }
+    const result = await withFinanceWriteScope(
+      user.id,
+      locator.workspaceId,
+      async (tx, scope) => {
+        const lockedCategories = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT "id"
+          FROM "FinanceCategory"
+          WHERE "id" = ${id}
+          FOR UPDATE
+        `;
 
-    const where = {
-      id,
-      ownerId: access.scope.ownerId,
-      workspaceId: access.scope.workspaceId,
-    };
-
-    const result = await prisma.$transaction(
-      async (tx) => {
+        if (lockedCategories.length === 0) {
+          return { kind: "missing" as const };
+        }
         const category = await tx.financeCategory.findFirst({
-          where,
+          where: {
+            id,
+            ownerId: scope.ownerId,
+            workspaceId: scope.workspaceId,
+          },
           select: { id: true },
         });
 
-        if (!category) return "not-found";
+        if (!category) {
+          return { kind: "missing" as const };
+        }
 
         const [transactionCount, budgetCount] = await Promise.all([
           tx.financeTransaction.count({
             where: {
-              ownerId: access.scope.ownerId,
-              workspaceId: access.scope.workspaceId,
+              ownerId: scope.ownerId,
+              workspaceId: scope.workspaceId,
               categoryId: id,
             },
           }),
           tx.financeBudget.count({
             where: {
-              ownerId: access.scope.ownerId,
-              workspaceId: access.scope.workspaceId,
+              ownerId: scope.ownerId,
+              workspaceId: scope.workspaceId,
               categoryId: id,
             },
           }),
         ]);
 
         if (transactionCount > 0 || budgetCount > 0) {
-          return "referenced";
+          return { kind: "referenced" as const };
         }
 
         await tx.financeCategory.delete({
           where: { id: category.id },
         });
 
-        return "deleted";
-      },
-      {
-        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        return { kind: "deleted" as const };
       }
     );
 
-    if (result === "not-found") {
+    if (result.status === "not-found") {
       return errorResponse("Category not found.", 404);
     }
 
-    if (result === "referenced") {
+    if (result.status === "forbidden") {
+      return errorResponse(
+        "You can view this workspace's finances but cannot delete its categories.",
+        403
+      );
+    }
+
+    if (result.value.kind === "missing") {
+      return errorResponse("Category not found.", 404);
+    }
+
+    if (result.value.kind === "referenced") {
       return errorResponse(
         "This category is referenced by financial records. Remove or reassign those records before deleting it.",
         409

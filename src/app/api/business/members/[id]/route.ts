@@ -6,7 +6,8 @@ import { prisma } from "@/lib/prisma";
 import {
   canAssignWorkspaceRole,
   canManageWorkspaceMember,
-  getBusinessWorkspaceAccess,
+  getBusinessWorkspaceAccessInTransaction,
+  withBusinessWorkspaceLock,
 } from "@/lib/business-access";
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -27,48 +28,113 @@ export async function PATCH(req: Request, context: RouteContext) {
     const parsed = updateSchema.safeParse(body);
 
     if (!parsed.success) {
-      return NextResponse.json({ error: "Choose a valid workspace role." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Choose a valid workspace role." },
+        { status: 400 }
+      );
     }
 
-    const member = await prisma.businessWorkspaceMember.findUnique({
+    const locator = await prisma.businessWorkspaceMember.findUnique({
       where: { id },
-      select: { id: true, workspaceId: true, userId: true, role: true },
+      select: { workspaceId: true },
     });
 
-    if (!member) {
-      return NextResponse.json({ error: "Workspace member not found." }, { status: 404 });
+    if (!locator) {
+      return NextResponse.json(
+        { error: "Workspace member not found." },
+        { status: 404 }
+      );
     }
 
-    const access = await getBusinessWorkspaceAccess(user.id, member.workspaceId);
-    if (!access) {
-      return NextResponse.json({ error: "Workspace not found." }, { status: 404 });
+    const result = await withBusinessWorkspaceLock(
+      locator.workspaceId,
+      async (tx) => {
+        const member = await tx.businessWorkspaceMember.findFirst({
+          where: { id, workspaceId: locator.workspaceId },
+          select: { id: true, workspaceId: true, userId: true, role: true },
+        });
+
+        if (!member) {
+          return { kind: "member-not-found" as const };
+        }
+
+        const access = await getBusinessWorkspaceAccessInTransaction(
+          tx,
+          user.id,
+          member.workspaceId
+        );
+
+        if (!access) {
+          return { kind: "workspace-not-found" as const };
+        }
+
+        if (!access.canManageMembers || member.userId === user.id) {
+          return { kind: "forbidden" as const };
+        }
+
+        if (!canManageWorkspaceMember(access.role, member.role)) {
+          return { kind: "target-role-forbidden" as const };
+        }
+
+        if (!canAssignWorkspaceRole(access.role, parsed.data.role)) {
+          return { kind: "assignment-forbidden" as const };
+        }
+
+        const updated = await tx.businessWorkspaceMember.update({
+          where: { id: member.id },
+          data: { role: parsed.data.role },
+          select: {
+            id: true,
+            role: true,
+            user: { select: { id: true, name: true, email: true } },
+          },
+        });
+
+        return { kind: "updated" as const, member: updated };
+      }
+    );
+
+    if (!result.locked) {
+      return NextResponse.json(
+        { error: "Workspace not found." },
+        { status: 404 }
+      );
     }
 
-    if (!access.canManageMembers || member.userId === user.id) {
-      return NextResponse.json({ error: "You cannot change this member's role." }, { status: 403 });
+    switch (result.value.kind) {
+      case "member-not-found":
+        return NextResponse.json(
+          { error: "Workspace member not found." },
+          { status: 404 }
+        );
+      case "workspace-not-found":
+        return NextResponse.json(
+          { error: "Workspace not found." },
+          { status: 404 }
+        );
+      case "forbidden":
+        return NextResponse.json(
+          { error: "You cannot change this member's role." },
+          { status: 403 }
+        );
+      case "target-role-forbidden":
+        return NextResponse.json(
+          { error: "You cannot manage a member with that role." },
+          { status: 403 }
+        );
+      case "assignment-forbidden":
+        return NextResponse.json(
+          { error: "You cannot assign that workspace role." },
+          { status: 403 }
+        );
+      case "updated":
+        return NextResponse.json({ member: result.value.member });
     }
-
-    if (!canManageWorkspaceMember(access.role, member.role)) {
-      return NextResponse.json({ error: "You cannot manage a member with that role." }, { status: 403 });
-    }
-
-    if (!canAssignWorkspaceRole(access.role, parsed.data.role)) {
-      return NextResponse.json({ error: "You cannot assign that workspace role." }, { status: 403 });
-    }
-
-    const updated = await prisma.businessWorkspaceMember.update({
-      where: { id },
-      data: { role: parsed.data.role },
-      select: {
-        id: true,
-        role: true,
-        user: { select: { id: true, name: true, email: true } },
-      },
-    });
-
-    return NextResponse.json({ member: updated });
   } catch {
-    return NextResponse.json({ error: "Unable to update workspace member." }, { status: 500 });
+    return NextResponse.json(
+      { error: "Unable to update workspace member." },
+      { status: 500 }
+    );
   }
 }
 
@@ -80,32 +146,92 @@ export async function DELETE(_req: Request, context: RouteContext) {
     }
 
     const { id } = await context.params;
-    const member = await prisma.businessWorkspaceMember.findUnique({
+
+    const locator = await prisma.businessWorkspaceMember.findUnique({
       where: { id },
-      select: { id: true, workspaceId: true, userId: true, role: true },
+      select: { workspaceId: true },
     });
 
-    if (!member) {
-      return NextResponse.json({ error: "Workspace member not found." }, { status: 404 });
+    if (!locator) {
+      return NextResponse.json(
+        { error: "Workspace member not found." },
+        { status: 404 }
+      );
     }
 
-    const access = await getBusinessWorkspaceAccess(user.id, member.workspaceId);
-    if (!access) {
-      return NextResponse.json({ error: "Workspace not found." }, { status: 404 });
+    const result = await withBusinessWorkspaceLock(
+      locator.workspaceId,
+      async (tx) => {
+        const member = await tx.businessWorkspaceMember.findFirst({
+          where: { id, workspaceId: locator.workspaceId },
+          select: { id: true, workspaceId: true, userId: true, role: true },
+        });
+
+        if (!member) {
+          return { kind: "member-not-found" as const };
+        }
+
+        const access = await getBusinessWorkspaceAccessInTransaction(
+          tx,
+          user.id,
+          member.workspaceId
+        );
+
+        if (!access) {
+          return { kind: "workspace-not-found" as const };
+        }
+
+        if (!access.canManageMembers || member.userId === user.id) {
+          return { kind: "forbidden" as const };
+        }
+
+        if (!canManageWorkspaceMember(access.role, member.role)) {
+          return { kind: "target-role-forbidden" as const };
+        }
+
+        await tx.businessWorkspaceMember.delete({
+          where: { id: member.id },
+        });
+
+        return { kind: "deleted" as const };
+      }
+    );
+
+    if (!result.locked) {
+      return NextResponse.json(
+        { error: "Workspace not found." },
+        { status: 404 }
+      );
     }
 
-    if (!access.canManageMembers || member.userId === user.id) {
-      return NextResponse.json({ error: "You cannot remove this workspace member." }, { status: 403 });
+    switch (result.value.kind) {
+      case "member-not-found":
+        return NextResponse.json(
+          { error: "Workspace member not found." },
+          { status: 404 }
+        );
+      case "workspace-not-found":
+        return NextResponse.json(
+          { error: "Workspace not found." },
+          { status: 404 }
+        );
+      case "forbidden":
+        return NextResponse.json(
+          { error: "You cannot remove this workspace member." },
+          { status: 403 }
+        );
+      case "target-role-forbidden":
+        return NextResponse.json(
+          { error: "You cannot remove a member with that role." },
+          { status: 403 }
+        );
+      case "deleted":
+        return NextResponse.json({ success: true });
     }
-
-    if (!canManageWorkspaceMember(access.role, member.role)) {
-      return NextResponse.json({ error: "You cannot remove a member with that role." }, { status: 403 });
-    }
-
-    await prisma.businessWorkspaceMember.delete({ where: { id } });
-
-    return NextResponse.json({ success: true });
   } catch {
-    return NextResponse.json({ error: "Unable to remove workspace member." }, { status: 500 });
+    return NextResponse.json(
+      { error: "Unable to remove workspace member." },
+      { status: 500 }
+    );
   }
 }

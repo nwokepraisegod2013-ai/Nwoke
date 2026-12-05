@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import {
   FinanceTransactionType,
   Prisma,
@@ -7,6 +7,7 @@ import { z } from "zod";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import { resolveFinanceScope } from "@/lib/finance-scope";
+import { withFinanceWriteScope } from "@/lib/finance-write";
 
 const amountSchema = z
   .string()
@@ -106,7 +107,6 @@ export async function GET(req: Request) {
     const parseDateFilter = (value: string | null) => {
       if (!value) return null;
 
-      // Date-only filters represent calendar days in UTC.
       if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
         const date = new Date(`${value}T00:00:00.000Z`);
 
@@ -120,7 +120,6 @@ export async function GET(req: Request) {
         return { date, dateOnly: true };
       }
 
-      // Timestamp filters must be complete ISO timestamps with a timezone.
       const isIsoTimestamp =
         /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/i.test(
           value
@@ -128,7 +127,6 @@ export async function GET(req: Request) {
 
       if (!isIsoTimestamp) return null;
 
-      // Reject impossible calendar dates before JavaScript can normalize them.
       const calendarDate = value.slice(0, 10);
       const calendarDateCheck = new Date(
         `${calendarDate}T00:00:00.000Z`
@@ -163,7 +161,6 @@ export async function GET(req: Request) {
     const endDate = toFilter?.date ?? null;
     const endIsDateOnly = toFilter?.dateOnly ?? false;
 
-    // Date-only end dates include the entire selected calendar day.
     const endExclusive = endDate ? new Date(endDate) : null;
 
     if (endExclusive && endIsDateOnly) {
@@ -284,130 +281,156 @@ export async function POST(req: Request) {
     }
 
     const data = parsed.data;
-    const scope = await resolveFinanceScope(user.id, data.workspaceId);
 
-    if (!scope) {
+    const result = await withFinanceWriteScope(
+      user.id,
+      data.workspaceId ?? null,
+      async (tx, scope) => {
+        if (scope.workspaceId && data.noteId) {
+          return {
+            kind: "error" as const,
+            error: "Business transactions cannot currently be linked to personal notes. Workspace-linked notes are not yet supported.",
+            status: 400,
+          };
+        }
+
+        if (data.categoryId) {
+          const category = await tx.financeCategory.findFirst({
+            where: {
+              id: data.categoryId,
+              ownerId: scope.ownerId,
+              workspaceId: scope.workspaceId,
+            },
+            select: { id: true, type: true },
+          });
+
+          if (!category) {
+            return {
+              kind: "error" as const,
+              error: "The selected category does not exist in this finance scope.",
+              status: 400,
+            };
+          }
+
+          if (category.type !== data.type) {
+            return {
+              kind: "error" as const,
+              error: "The category type must match the transaction type.",
+              status: 400,
+            };
+          }
+        }
+
+        if (data.noteId) {
+          const note = await tx.note.findFirst({
+            where: {
+              id: data.noteId,
+              ownerId: user.id,
+              isDeleted: false,
+            },
+            select: { id: true },
+          });
+
+          if (!note) {
+            return {
+              kind: "error" as const,
+              error: "The selected note does not exist or is unavailable.",
+              status: 400,
+            };
+          }
+        }
+
+        if (data.accountId) {
+          const lockedAccounts = await tx.$queryRaw<Array<{ id: string }>>`
+            SELECT "id"
+            FROM "FinanceAccount"
+            WHERE "id" = ${data.accountId}
+            FOR UPDATE
+          `;
+
+          if (lockedAccounts.length === 0) {
+            return {
+              kind: "error" as const,
+              error: "The selected account does not exist in this finance scope or is unavailable.",
+              status: 400,
+            };
+          }
+
+          const account = await tx.financeAccount.findFirst({
+            where: {
+              id: data.accountId,
+              ownerId: scope.ownerId,
+              workspaceId: scope.workspaceId,
+              isArchived: false,
+            },
+            select: { id: true, currency: true },
+          });
+
+          if (!account) {
+            return {
+              kind: "error" as const,
+              error: "The selected account does not exist in this finance scope or is unavailable.",
+              status: 400,
+            };
+          }
+
+          if (account.currency !== data.currency) {
+            return {
+              kind: "error" as const,
+              error: "Transaction currency must match the selected account currency.",
+              status: 400,
+            };
+          }
+        }
+
+        const transaction = await tx.financeTransaction.create({
+          data: {
+            ownerId: scope.ownerId,
+            type: data.type,
+            amount: new Prisma.Decimal(data.amount),
+            currency: data.currency,
+            description: data.description,
+            reference: data.reference || null,
+            occurredAt: data.occurredAt,
+            attachmentUrl: data.attachmentUrl || null,
+            accountId: data.accountId || null,
+            categoryId: data.categoryId || null,
+            workspaceId: scope.workspaceId,
+            noteId: data.noteId || null,
+          },
+          include: {
+            account: { select: { id: true, name: true, type: true } },
+            category: {
+              select: { id: true, name: true, color: true, type: true },
+            },
+            workspace: { select: { id: true, name: true } },
+            note: { select: { id: true, title: true } },
+          },
+        });
+
+        return { kind: "success" as const, transaction };
+      }
+    );
+
+    if (result.status === "not-found") {
       return errorResponse("Workspace not found or access denied.", 404);
     }
 
-    if (!scope.canManage) {
+    if (result.status === "forbidden") {
       return errorResponse(
         "You have permission to view this workspace's finances but cannot create transactions.",
         403
       );
     }
 
-    if (scope.workspaceId && data.noteId) {
-      return errorResponse(
-        "Business transactions cannot currently be linked to personal notes. Workspace-linked notes are not yet supported."
-      );
+    if (result.value.kind === "error") {
+      return errorResponse(result.value.error, result.value.status);
     }
 
-    if (data.categoryId) {
-      const category = await prisma.financeCategory.findFirst({
-        where: {
-          id: data.categoryId,
-          ownerId: scope.ownerId,
-          workspaceId: scope.workspaceId,
-        },
-        select: { id: true, type: true },
-      });
-
-      if (!category) {
-        return errorResponse(
-          "The selected category does not exist in this finance scope."
-        );
-      }
-
-      if (category.type !== data.type) {
-        return errorResponse(
-          "The category type must match the transaction type."
-        );
-      }
-    }
-
-    if (data.noteId) {
-      const note = await prisma.note.findFirst({
-        where: {
-          id: data.noteId,
-          ownerId: user.id,
-          isDeleted: false,
-        },
-        select: { id: true },
-      });
-
-      if (!note) {
-        return errorResponse(
-          "The selected note does not exist or is unavailable."
-        );
-      }
-    }
-
-    const result = await prisma.$transaction(async (tx) => {
-      if (data.accountId) {
-        const lockedAccounts = await tx.$queryRaw<Array<{ id: string }>>`
-          SELECT "id"
-          FROM "FinanceAccount"
-          WHERE "id" = ${data.accountId}
-          FOR UPDATE
-        `;
-
-        if (lockedAccounts.length === 0) {
-          return { kind: "error" as const, error: "The selected account does not exist in this finance scope or is unavailable.", status: 400 };
-        }
-
-        const account = await tx.financeAccount.findFirst({
-          where: {
-            id: data.accountId,
-            ownerId: scope.ownerId,
-            workspaceId: scope.workspaceId,
-            isArchived: false,
-          },
-          select: { id: true, currency: true },
-        });
-
-        if (!account) {
-          return { kind: "error" as const, error: "The selected account does not exist in this finance scope or is unavailable.", status: 400 };
-        }
-
-        if (account.currency !== data.currency) {
-          return { kind: "error" as const, error: "Transaction currency must match the selected account currency.", status: 400 };
-        }
-      }
-
-      const transaction = await tx.financeTransaction.create({
-        data: {
-          ownerId: scope.ownerId,
-          type: data.type,
-          amount: new Prisma.Decimal(data.amount),
-          currency: data.currency,
-          description: data.description,
-          reference: data.reference || null,
-          occurredAt: data.occurredAt,
-          attachmentUrl: data.attachmentUrl || null,
-          accountId: data.accountId || null,
-          categoryId: data.categoryId || null,
-          workspaceId: scope.workspaceId,
-          noteId: data.noteId || null,
-        },
-        include: {
-          account: { select: { id: true, name: true, type: true } },
-          category: {
-            select: { id: true, name: true, color: true, type: true },
-          },
-          workspace: { select: { id: true, name: true } },
-          note: { select: { id: true, title: true } },
-        },
-      });
-
-      return { kind: "success" as const, transaction };
-    });
-
-    if (result.kind === "error") {
-      return errorResponse(result.error, result.status);
-    }
-
-    return NextResponse.json({ transaction: result.transaction }, { status: 201 });
+    return NextResponse.json(
+      { transaction: result.value.transaction },
+      { status: 201 }
+    );
   } catch {
     return errorResponse("Unable to create transaction.", 500);
   }
