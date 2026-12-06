@@ -1,4 +1,4 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
@@ -58,6 +58,11 @@ export async function PATCH(request: Request, { params }: Context) {
         FROM "Note"
         WHERE "id" = ${candidateShare.noteId}
           AND "isDeleted" = false
+          AND NOT EXISTS (
+            SELECT 1
+            FROM "BusinessProjectNote"
+            WHERE "BusinessProjectNote"."noteId" = "Note"."id"
+          )
         FOR UPDATE
       `;
 
@@ -87,7 +92,7 @@ export async function PATCH(request: Request, { params }: Context) {
             { expiresAt: null },
             { expiresAt: { gt: now } },
           ],
-          note: { isDeleted: false },
+          note: { isDeleted: false, projectLinks: { none: {} } },
         },
         include: {
           note: true,

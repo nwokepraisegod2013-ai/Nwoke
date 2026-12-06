@@ -1,4 +1,4 @@
-﻿import { notFound } from "next/navigation";
+import { notFound } from "next/navigation";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import NoteEditor from "@/components/editor/NoteEditor";
@@ -18,6 +18,7 @@ export default async function NotePage({
       id,
       ownerId: user.id,
       isDeleted: false,
+      projectLinks: { none: {} },
     },
   });
 

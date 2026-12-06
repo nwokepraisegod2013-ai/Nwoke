@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import {
@@ -19,7 +19,7 @@ export async function GET(_: Request, { params }: Context) {
   const { id } = await params;
 
   const note = await prisma.note.findFirst({
-    where: { id, ownerId: user.id, isDeleted: false },
+    where: { id, ownerId: user.id, isDeleted: false, projectLinks: { none: {} } },
     select: { id: true },
   });
 
@@ -49,7 +49,7 @@ export async function POST(request: Request, { params }: Context) {
   const { id } = await params;
 
   const note = await prisma.note.findFirst({
-    where: { id, ownerId: user.id, isDeleted: false },
+    where: { id, ownerId: user.id, isDeleted: false, projectLinks: { none: {} } },
     select: { id: true },
   });
 

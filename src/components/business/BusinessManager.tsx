@@ -1,10 +1,10 @@
-"use client";
+﻿"use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   BriefcaseBusiness, CheckCircle2, Circle, Clock3, FolderKanban,
-  ListTodo, Loader2, Plus, Search, Trash2, X, CalendarDays,
+  FileText, ListTodo, Loader2, Plus, Search, Trash2, X, CalendarDays,
   ChevronDown, ChevronRight, WalletCards, RefreshCw
 } from "lucide-react";
 
@@ -533,7 +533,7 @@ export default function BusinessManager() {
                   <div className="business-workspace-title">
                     <h3>{workspace.name}</h3>
                      <span className="business-role-badge">{statusLabel(workspace.role)}</span>
-                    <p>{workspace.description || "Business workspace"} · {workspaceProjects.length} projects · {workspaceTasks.length} tasks</p>
+                    <p>{workspace.description || "Business workspace"} Â· {workspaceProjects.length} projects Â· {workspaceTasks.length} tasks</p>
                   </div>
                   {canEditWorkspace && (<button
                     className="button button-secondary business-small-button"
@@ -662,6 +662,12 @@ export default function BusinessManager() {
                             setTaskAssigneeId("");
                             setShowTaskForm(project.id);
                           }}><Plus size={14}/> Add task</button>)}
+                          <Link
+                            className="button button-secondary business-small-button"
+                            href={`/workspace/business/projects/${project.id}/notes`}
+                          >
+                            <FileText size={14}/> Notes
+                          </Link>
                         </div>
 
                         {canManageProjects && editingProject === project.id && (

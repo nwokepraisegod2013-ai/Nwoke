@@ -25,6 +25,7 @@ export default async function SharedNotePage({
       ],
       note: {
         isDeleted: false,
+        projectLinks: { none: {} },
       },
     },
     select: {

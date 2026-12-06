@@ -1,4 +1,4 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -20,6 +20,7 @@ export async function GET(_: Request, { params }: Context) {
       id,
       ownerId: user.id,
       isDeleted: false,
+      projectLinks: { none: {} },
     },
     include: { folder: true },
   });
@@ -89,6 +90,11 @@ export async function PATCH(req: Request, { params }: Context) {
         WHERE "id" = ${id}
           AND "ownerId" = ${user.id}
           AND "isDeleted" = false
+          AND NOT EXISTS (
+            SELECT 1
+            FROM "BusinessProjectNote"
+            WHERE "BusinessProjectNote"."noteId" = "Note"."id"
+          )
         FOR UPDATE
       `;
 
@@ -101,6 +107,7 @@ export async function PATCH(req: Request, { params }: Context) {
           id,
           ownerId: user.id,
           isDeleted: false,
+          projectLinks: { none: {} },
         },
       });
 
@@ -242,6 +249,7 @@ export async function DELETE(_: Request, { params }: Context) {
         id,
         ownerId: user.id,
         isDeleted: false,
+        projectLinks: { none: {} },
       },
       data: {
         isDeleted: true,

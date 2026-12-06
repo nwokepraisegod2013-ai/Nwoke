@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+﻿import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -19,6 +19,7 @@ export async function GET(req: NextRequest) {
       ownerId: user.id,
       isDeleted: false,
       isArchived: false,
+      projectLinks: { none: {} },
       ...(folderId ? { folderId } : {}),
       ...(query
         ? {

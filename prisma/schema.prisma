@@ -75,6 +75,7 @@ model User {
   businessMemberships        BusinessWorkspaceMember[]
   businessInvitationsCreated BusinessWorkspaceInvitation[] @relation("BusinessInvitationCreator")
   assignedBusinessTasks      BusinessTask[]                @relation("BusinessTaskAssignee")
+  createdProjectNoteLinks    BusinessProjectNote[]         @relation("BusinessProjectNoteAdder")
 
   financeAccounts     FinanceAccount[]
   financeCategories   FinanceCategory[]
@@ -106,9 +107,9 @@ model Note {
   shares              NoteShare[]
   financeTransactions FinanceTransaction[]
   comments            NoteComment[]
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  projectLinks        BusinessProjectNote[]
+  createdAt           DateTime              @default(now())
+  updatedAt           DateTime              @updatedAt
 
   @@index([ownerId, updatedAt])
   @@index([ownerId, isDeleted])
@@ -202,8 +203,28 @@ model BusinessProject {
 
   tasks      BusinessTask[]
   milestones BusinessMilestone[]
+  notes      BusinessProjectNote[]
+  createdAt  DateTime              @default(now())
+}
+
+model BusinessProjectNote {
+  id String @id @default(cuid())
+
+  projectId String
+  project   BusinessProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  noteId String
+  note   Note   @relation(fields: [noteId], references: [id], onDelete: Cascade)
+
+  addedById String?
+  addedBy   User?   @relation("BusinessProjectNoteAdder", fields: [addedById], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now())
+
+  @@unique([projectId, noteId])
+  @@index([projectId, createdAt])
+  @@index([noteId])
+  @@index([addedById])
 }
 
 model BusinessTask {

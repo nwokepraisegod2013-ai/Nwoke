@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { SignInButton, useUser } from "@clerk/nextjs";
@@ -22,20 +22,27 @@ type CommentResponse = {
   comments?: NoteComment[];
   currentUserId?: string;
   ownerId?: string;
+  canManage?: boolean;
   error?: string;
 };
 
 type Props = {
   noteId?: string;
   token?: string;
+  projectId?: string;
 };
 
-export default function NoteComments({ noteId, token }: Props) {
+export default function NoteComments({
+  noteId,
+  token,
+  projectId,
+}: Props) {
   const { isLoaded, isSignedIn } = useUser();
 
   const [comments, setComments] = useState<NoteComment[]>([]);
   const [currentUserId, setCurrentUserId] = useState("");
   const [ownerId, setOwnerId] = useState("");
+  const [canManageProject, setCanManageProject] = useState(false);
   const [draft, setDraft] = useState("");
   const [replyDraft, setReplyDraft] = useState("");
   const [replyTo, setReplyTo] = useState<string | null>(null);
@@ -48,11 +55,17 @@ export default function NoteComments({ noteId, token }: Props) {
 
   const endpoint = useMemo(() => {
     if (token) return `/api/share/${encodeURIComponent(token)}/comments`;
+
+    if (projectId && noteId) {
+      return `/api/business/projects/${encodeURIComponent(projectId)}/notes/${encodeURIComponent(noteId)}/comments`;
+    }
+
     if (noteId) return `/api/notes/${encodeURIComponent(noteId)}/comments`;
     return "";
-  }, [noteId, token]);
+  }, [noteId, projectId, token]);
 
   const isShared = Boolean(token);
+  const isProjectNote = Boolean(projectId);
 
   const loadComments = useCallback(async () => {
     if (!endpoint || !isSignedIn) {
@@ -78,6 +91,7 @@ export default function NoteComments({ noteId, token }: Props) {
       setComments(data.comments ?? []);
       setCurrentUserId(data.currentUserId ?? "");
       setOwnerId(data.ownerId ?? "");
+      setCanManageProject(data.canManage ?? false);
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : "Could not load comments."
@@ -91,8 +105,9 @@ export default function NoteComments({ noteId, token }: Props) {
     if (isLoaded) void loadComments();
   }, [isLoaded, loadComments]);
 
-  const isOwner =
-    !isShared || (Boolean(ownerId) && ownerId === currentUserId);
+  const isOwner = isShared
+    ? Boolean(ownerId) && ownerId === currentUserId
+    : !isProjectNote;
 
   async function submitComment(parentId?: string) {
     const content = (parentId ? replyDraft : draft).trim();
@@ -214,7 +229,8 @@ export default function NoteComments({ noteId, token }: Props) {
 
   function renderComment(comment: NoteComment, isReply = false) {
     const canManage =
-      comment.author.id === currentUserId || isOwner;
+      comment.author.id === currentUserId ||
+      (isProjectNote ? canManageProject : isOwner);
 
     const replies = isReply
       ? []

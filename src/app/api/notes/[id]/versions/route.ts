@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 
@@ -19,6 +19,7 @@ export async function GET(
       id,
       ownerId: user.id,
       isDeleted: false,
+      projectLinks: { none: {} },
     },
     select: { id: true },
   });

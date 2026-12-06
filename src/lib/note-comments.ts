@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+﻿import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 
@@ -50,6 +50,11 @@ async function lockPrivateNote(
     FROM "Note"
     WHERE "id" = ${noteId}
       AND "isDeleted" = false
+      AND NOT EXISTS (
+        SELECT 1
+        FROM "BusinessProjectNote"
+        WHERE "BusinessProjectNote"."noteId" = "Note"."id"
+      )
     FOR UPDATE
   `;
 
@@ -192,6 +197,11 @@ async function findActiveShare(
     FROM "Note"
     WHERE "id" = ${candidate.noteId}
       AND "isDeleted" = false
+      AND NOT EXISTS (
+        SELECT 1
+        FROM "BusinessProjectNote"
+        WHERE "BusinessProjectNote"."noteId" = "Note"."id"
+      )
     FOR UPDATE
   `;
 

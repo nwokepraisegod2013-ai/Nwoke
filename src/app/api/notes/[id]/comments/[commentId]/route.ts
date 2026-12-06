@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import {
@@ -13,7 +13,7 @@ type Context = {
 
 async function getOwnedNote(id: string, ownerId: string) {
   return prisma.note.findFirst({
-    where: { id, ownerId, isDeleted: false },
+    where: { id, ownerId, isDeleted: false, projectLinks: { none: {} } },
     select: { id: true },
   });
 }

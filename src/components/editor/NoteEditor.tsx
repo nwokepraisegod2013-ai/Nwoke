@@ -66,7 +66,25 @@ type MetadataUpdate = {
   folderId?: string | null;
 };
 
-export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
+export default function NoteEditor({
+  initialNote,
+  projectContext,
+}: {
+  initialNote: NoteData;
+  projectContext?: {
+    projectId: string;
+    projectName?: string;
+    canManage: boolean;
+  };
+}) {
+  const isProjectNote = Boolean(projectContext);
+  const canEditContent = projectContext?.canManage ?? true;
+  const projectNotesBase = projectContext
+    ? `/api/business/projects/${projectContext.projectId}/notes/${initialNote.id}`
+    : `/api/notes/${initialNote.id}`;
+  const draftIdentity = projectContext
+    ? `project:${projectContext.projectId}:${initialNote.id}`
+    : initialNote.id;
   const router = useRouter();
 
   const [title, setTitle] = useState(initialNote.title);
@@ -132,14 +150,24 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
     onUpdate: () => { if (!isRestoringRef.current) setSaveState("Unsaved changes"); },
   });
 
+  useEffect(() => {
+    editor?.setEditable(canEditContent);
+  }, [editor, canEditContent]);
+
   // Check for an unsaved local draft before allowing normal autosave.
   useEffect(() => {
     if (!editor || draftRecoveryInitializedRef.current) return;
 
+    if (!canEditContent) {
+      draftRecoveryInitializedRef.current = true;
+      setRecoveryChecked(true);
+      return;
+    }
+
     draftRecoveryInitializedRef.current = true;
 
     try {
-      const draft = readNoteDraft(window.localStorage, initialNote.id);
+      const draft = readNoteDraft(window.localStorage, draftIdentity);
 
       if (!draft) {
         setRecoveryChecked(true);
@@ -155,7 +183,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
       if (noteSnapshotsMatch(draft, serverSnapshot)) {
         removeNoteDraftIfMatches(
           window.localStorage,
-          initialNote.id,
+          draftIdentity,
           serverSnapshot
         );
         setRecoveryChecked(true);
@@ -166,18 +194,18 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
     } catch {
       setRecoveryChecked(true);
     }
-  }, [editor, initialNote]);
+  }, [editor, initialNote, canEditContent, draftIdentity]);
 
   // Persist changed content locally while it is waiting to be saved.
   useEffect(() => {
-    if (!editor || !recoveryChecked) return;
+    if (!editor || !recoveryChecked || !canEditContent) return;
 
     const shouldPersist = [
       "Unsaved changes",
       "Saving...",
       "Save failed",
-      "Save failed — retry",
-      "Conflict — draft preserved",
+      "Save failed â€” retry",
+      "Conflict â€” draft preserved",
     ].includes(saveState);
 
     if (!shouldPersist) return;
@@ -190,7 +218,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
       };
 
       const draft = createNoteDraft(
-        initialNote.id,
+        draftIdentity,
         snapshot,
         latestUpdatedAtRef.current
       );
@@ -204,13 +232,14 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
     }, 250);
 
     return () => clearTimeout(timer);
-  }, [editor, initialNote.id, recoveryChecked, saveState, title]);
+  }, [editor, draftIdentity, recoveryChecked, saveState, title, canEditContent]);
 
   // Load the current user's folders.
   useEffect(() => {
     let active = true;
 
     async function loadFolders() {
+      if (isProjectNote) return;
       try {
         const response = await fetch("/api/folders");
         if (!response.ok) return;
@@ -230,13 +259,13 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isProjectNote]);
 
   // Save note content with optimistic concurrency and bounded retries.
   const save = useCallback(async () => {
-    if (!editor || !recoveryChecked) return;
+    if (!editor || !recoveryChecked || !canEditContent) return;
 
-    if (saveState === "Conflict — draft preserved") return;
+    if (saveState === "Conflict â€” draft preserved") return;
 
     if (saveInFlightRef.current) {
       saveAgainRef.current = true;
@@ -254,7 +283,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
 
     // Preserve the exact snapshot before attempting network persistence.
     const localDraft = createNoteDraft(
-      initialNote.id,
+      draftIdentity,
       snapshot,
       latestUpdatedAtRef.current
     );
@@ -274,7 +303,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
         let response: Response;
 
         try {
-          response = await fetch(`/api/notes/${initialNote.id}`, {
+          response = await fetch(projectNotesBase, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -325,14 +354,14 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
 
       if (conflictDetected) {
         saveAgainRef.current = false;
-        setSaveState("Conflict — draft preserved");
+        setSaveState("Conflict â€” draft preserved");
       } else if (saveAgainRef.current) {
         saveAgainRef.current = false;
         setSaveState("Unsaved changes");
       } else if (succeeded) {
         try {
           const storage = window.localStorage;
-          removeNoteDraftIfMatches(storage, initialNote.id, snapshot);
+          removeNoteDraftIfMatches(storage, draftIdentity, snapshot);
         } catch {
           // A stale local draft can be resolved during the next recovery check.
         }
@@ -347,25 +376,25 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
         setSaveState("Save failed");
       }
     }
-  }, [editor, initialNote.id, recoveryChecked, saveState]);
+  }, [editor, projectNotesBase, draftIdentity, recoveryChecked, saveState, canEditContent]);
 
   // Autosave after typing stops.
   useEffect(() => {
-    if (saveState !== "Unsaved changes") return;
+    if (!canEditContent || saveState !== "Unsaved changes") return;
 
     const timer = setTimeout(() => {
       void save();
     }, 900);
 
     return () => clearTimeout(timer);
-  }, [saveState, save]);
+  }, [saveState, save, canEditContent]);
 
   const loadHistory = useCallback(async () => {
     setHistoryLoading(true);
 
     try {
       const response = await fetch(
-        `/api/notes/${initialNote.id}/versions`
+        `${projectNotesBase}/versions`
       );
 
       if (!response.ok) {
@@ -380,7 +409,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
     } finally {
       setHistoryLoading(false);
     }
-  }, [initialNote.id]);
+  }, [projectNotesBase]);
 
   useEffect(() => {
     if (historyOpen) {
@@ -389,7 +418,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
   }, [historyOpen, loadHistory]);
 
   const restoreVersion = async (version: VersionData) => {
-    if (saveState !== "Saved" || restoringVersion) {
+    if (!canEditContent || saveState !== "Saved" || restoringVersion) {
       setActionState("Save your current changes before restoring a version.");
       return;
     }
@@ -405,7 +434,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
 
     try {
       const response = await fetch(
-        `/api/notes/${initialNote.id}/versions/${version.id}/restore`,
+        `${projectNotesBase}/versions/${version.id}/restore`,
         { method: "POST" }
       );
 
@@ -435,6 +464,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
 
   // Update note metadata independently of its editor content.
   const updateMetadata = async (changes: MetadataUpdate) => {
+    if (isProjectNote || !canEditContent) return false;
     setActionState("Updating...");
 
     try {
@@ -519,7 +549,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
   };
 
   const applyAnswer = () => {
-    if (!editor || !aiAnswer) return;
+    if (!editor || !aiAnswer || !canEditContent) return;
 
     if (selection) {
       editor.chain().focus().insertContent(aiAnswer).run();
@@ -550,6 +580,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
   };
 
   const deleteNote = async () => {
+    if (isProjectNote) return;
     if (!window.confirm("Move this note to trash?")) return;
 
     setActionState("Moving to trash...");
@@ -636,14 +667,14 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
     <div className="editor-layout">
       <div className="editor-column">
         <div className="editor-topline">
-          <span>MY NOTES / DOCUMENT</span>
+          <span>{isProjectNote ? (projectContext?.projectName ? `${projectContext.projectName} / PROJECT NOTE` : "PROJECT NOTE") : "MY NOTES / DOCUMENT"}</span>
           <div className="save-indicator">
             <Save size={13} />
             {saveState}
           </div>
         </div>
 
-        {recoveryDraft && (
+        {recoveryDraft && !isProjectNote && (
           <div
             role="status"
             style={{
@@ -688,7 +719,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
                 onClick={() => {
                   try {
                     window.localStorage.removeItem(
-                      `nwoke:note-draft:${initialNote.id}`
+                      `nwoke:note-draft:${draftIdentity}`
                     );
                   } catch {
                     // Storage may be unavailable; keep the UI responsive.
@@ -704,7 +735,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
           </div>
         )}
 
-        {saveState === "Conflict — draft preserved" && (
+        {saveState === "Conflict â€” draft preserved" && (
           <div className="note-history-warning" role="alert">
             <p>
               This note was changed elsewhere after you started editing.
@@ -726,7 +757,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
           <button
             className="tool-button"
             onClick={() => void save()}
-            disabled={saveState === "Saved" || saveState === "Saving..." || saveState === "Conflict — draft preserved"}
+            disabled={!canEditContent || saveState === "Saved" || saveState === "Saving..." || saveState === "Conflict â€” draft preserved"}
             title="Save note now"
           >
             <Save size={15} /> Save
@@ -747,67 +778,73 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
             <Sparkles size={15} /> Ask Nwoke AI
           </button>
 
-          <button className="tool-button" onClick={() => setShareOpen((open) => !open)}>
-            <Share2 size={15} /> Share
-          </button>
+          {!isProjectNote && (
+            <>
+              <button className="tool-button" onClick={() => setShareOpen((open) => !open)}>
+                <Share2 size={15} /> Share
+              </button>
 
-          <button
-            className="tool-button"
-            onClick={() => void updateMetadata({ isFavorite: !isFavorite })}
-            title={isFavorite ? "Remove from favorites" : "Add to favorites"}
-          >
-            <Star
-              size={15}
-              fill={isFavorite ? "currentColor" : "none"}
-            />
-            {isFavorite ? "Favorited" : "Favorite"}
-          </button>
+              <button
+                className="tool-button"
+                onClick={() => void updateMetadata({ isFavorite: !isFavorite })}
+                title={isFavorite ? "Remove from favorites" : "Add to favorites"}
+              >
+                <Star
+                  size={15}
+                  fill={isFavorite ? "currentColor" : "none"}
+                />
+                {isFavorite ? "Favorited" : "Favorite"}
+              </button>
 
-          <button
-            className="tool-button"
-            onClick={() =>
-              void updateMetadata({ isArchived: !isArchived })
-            }
-          >
-            <Archive size={15} />
-            {isArchived ? "Unarchive" : "Archive"}
-          </button>
+              <button
+                className="tool-button"
+                onClick={() =>
+                  void updateMetadata({ isArchived: !isArchived })
+                }
+              >
+                <Archive size={15} />
+                {isArchived ? "Unarchive" : "Archive"}
+              </button>
 
-          <button
-            className="tool-button"
-            onClick={() => void deleteNote()}
-          >
-            <Trash2 size={15} /> Trash
-          </button>
+              <button
+                className="tool-button"
+                onClick={() => void deleteNote()}
+              >
+                <Trash2 size={15} /> Trash
+              </button>
+            </>
+          )}
         </div>
 
-        {shareOpen && (
+        {!isProjectNote && shareOpen && (
           <ShareManager
             noteId={initialNote.id}
             onClose={() => setShareOpen(false)}
           />
         )}
 
-        <div className="note-folder-control">
-          <Folder size={16} />
-          <label htmlFor="note-folder">Folder:</label>
-          <select
-            id="note-folder"
-            value={folderId}
-            onChange={(event) =>
-              void updateMetadata({
-                folderId: event.target.value || null,
-              })
-            }
-          >
-            <option value="">No folder</option>
-            {folders.map((folder) => (
-              <option key={folder.id} value={folder.id}>
-                {folder.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        {!isProjectNote && (
+          <div className="note-folder-control">
+            <Folder size={16} />
+            <label htmlFor="note-folder">Folder:</label>
+            <select
+              id="note-folder"
+              value={folderId}
+              onChange={(event) =>
+                void updateMetadata({
+                  folderId: event.target.value || null,
+                })
+              }
+            >
+              <option value="">No folder</option>
+              {folders.map((folder) => (
+                <option key={folder.id} value={folder.id}>
+                  {folder.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {historyOpen && (
           <section className="note-history-panel" aria-label="Note version history">
@@ -847,7 +884,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
                       type="button"
                       className="tool-button"
                       onClick={() => void restoreVersion(version)}
-                      disabled={restoringVersion || saveState !== "Saved"}
+                      disabled={!canEditContent || restoringVersion || saveState !== "Saved"}
                     >
                       Restore
                     </button>
@@ -873,6 +910,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
         <input
           className="note-title"
           value={title}
+          disabled={!canEditContent}
           onChange={(event) => {
             latestTitleRef.current = event.target.value;
             setTitle(event.target.value);
@@ -888,6 +926,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
               title={item.label}
               aria-label={item.label}
               onClick={item.action}
+              disabled={!canEditContent}
             >
               {item.icon}
             </button>
@@ -899,6 +938,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
             title="Highlight"
             aria-label="Highlight"
             onClick={() => editor?.chain().focus().toggleHighlight().run()}
+            disabled={!canEditContent}
           >
             <Highlighter size={16} />
           </button>
@@ -913,9 +953,9 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
               ? editor.getText().trim().split(/\s+/).length
               : 0} words
           </span>
-          <span>{isArchived ? "Archived note" : "Private note"}</span>
+          <span>{isProjectNote ? "Project note" : isArchived ? "Archived note" : "Private note"}</span>
         </div>
-        <NoteComments noteId={initialNote.id} />
+        <NoteComments noteId={initialNote.id} projectId={projectContext?.projectId} />
 
 
         {selection && (
@@ -966,7 +1006,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
             </div>
 
             <button onClick={() => setAiOpen(false)} aria-label="Close AI panel">
-              Ã—
+              Ãƒâ€”
             </button>
           </div>
 
@@ -1021,6 +1061,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
               <button
                 className="button small"
                 onClick={applyAnswer}
+                disabled={!canEditContent}
               >
                 Insert into note
               </button>

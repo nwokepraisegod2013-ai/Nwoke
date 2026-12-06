@@ -1,4 +1,4 @@
-import Link from "next/link";
+﻿import Link from "next/link";
 import { FileText, Plus, Search, Star } from "lucide-react";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -23,6 +23,7 @@ export default async function NotesPage({ searchParams }: NotesPageProps) {
       ownerId: user.id,
       isDeleted: false,
       isArchived: false,
+      projectLinks: { none: {} },
       ...(query
         ? {
             OR: [

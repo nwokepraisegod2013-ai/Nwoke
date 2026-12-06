@@ -1,4 +1,4 @@
-﻿import { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { randomBytes } from "crypto";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -17,7 +17,7 @@ export async function GET(request: Request, { params }: Context) {
   const { id } = await params;
 
   const note = await prisma.note.findFirst({
-    where: { id, ownerId: user.id, isDeleted: false },
+    where: { id, ownerId: user.id, isDeleted: false, projectLinks: { none: {} } },
     select: { id: true },
   });
 
@@ -113,6 +113,11 @@ export async function POST(request: Request, { params }: Context) {
         WHERE "id" = ${id}
           AND "ownerId" = ${user.id}
           AND "isDeleted" = false
+          AND NOT EXISTS (
+            SELECT 1
+            FROM "BusinessProjectNote"
+            WHERE "BusinessProjectNote"."noteId" = "Note"."id"
+          )
         FOR UPDATE
       `;
 
@@ -121,7 +126,7 @@ export async function POST(request: Request, { params }: Context) {
       }
 
       const note = await tx.note.findFirst({
-        where: { id, ownerId: user.id, isDeleted: false },
+        where: { id, ownerId: user.id, isDeleted: false, projectLinks: { none: {} } },
         select: { id: true },
       });
 
