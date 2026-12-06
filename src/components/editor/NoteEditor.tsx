@@ -4,6 +4,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import ShareManager from "@/components/editor/ShareManager";
 import NoteComments from "@/components/editor/NoteComments";
+import {
+  createNoteDraft,
+  noteSnapshotsMatch,
+  readNoteDraft,
+  removeNoteDraftIfMatches,
+  writeNoteDraft,
+  getSaveRetryDelay,
+  isRetryableSaveFailure,
+  type NoteDraft,
+} from "@/lib/note-drafts";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
@@ -23,6 +33,7 @@ type NoteData = {
   title: string;
   content: Record<string, unknown>;
   plainText: string;
+  updatedAt: string;
   isFavorite?: boolean;
   isArchived?: boolean;
   folderId?: string | null;
@@ -87,6 +98,11 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
   const saveInFlightRef = useRef(false);
   const saveAgainRef = useRef(false);
   const isRestoringRef = useRef(false);
+  const latestUpdatedAtRef = useRef(initialNote.updatedAt);
+  const draftRecoveryInitializedRef = useRef(false);
+
+  const [recoveryDraft, setRecoveryDraft] = useState<NoteDraft | null>(null);
+  const [recoveryChecked, setRecoveryChecked] = useState(false);
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -116,6 +132,80 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
     onUpdate: () => { if (!isRestoringRef.current) setSaveState("Unsaved changes"); },
   });
 
+  // Check for an unsaved local draft before allowing normal autosave.
+  useEffect(() => {
+    if (!editor || draftRecoveryInitializedRef.current) return;
+
+    draftRecoveryInitializedRef.current = true;
+
+    try {
+      const draft = readNoteDraft(window.localStorage, initialNote.id);
+
+      if (!draft) {
+        setRecoveryChecked(true);
+        return;
+      }
+
+      const serverSnapshot = {
+        title: initialNote.title,
+        content: initialNote.content,
+        plainText: initialNote.plainText,
+      };
+
+      if (noteSnapshotsMatch(draft, serverSnapshot)) {
+        removeNoteDraftIfMatches(
+          window.localStorage,
+          initialNote.id,
+          serverSnapshot
+        );
+        setRecoveryChecked(true);
+        return;
+      }
+
+      setRecoveryDraft(draft);
+    } catch {
+      setRecoveryChecked(true);
+    }
+  }, [editor, initialNote]);
+
+  // Persist changed content locally while it is waiting to be saved.
+  useEffect(() => {
+    if (!editor || !recoveryChecked) return;
+
+    const shouldPersist = [
+      "Unsaved changes",
+      "Saving...",
+      "Save failed",
+      "Save failed — retry",
+      "Conflict — draft preserved",
+    ].includes(saveState);
+
+    if (!shouldPersist) return;
+
+    const timer = setTimeout(() => {
+      const snapshot = {
+        title,
+        content: editor.getJSON(),
+        plainText: editor.getText(),
+      };
+
+      const draft = createNoteDraft(
+        initialNote.id,
+        snapshot,
+        latestUpdatedAtRef.current
+      );
+
+      try {
+        const storage = window.localStorage;
+        writeNoteDraft(storage, draft);
+      } catch {
+        // Storage may be unavailable; the network save can still proceed.
+      }
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [editor, initialNote.id, recoveryChecked, saveState, title]);
+
   // Load the current user's folders.
   useEffect(() => {
     let active = true;
@@ -142,10 +232,11 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
     };
   }, []);
 
-  // Save the actual note content. If another save is requested while
-  // a request is running, queue one more pass after the current request.
+  // Save note content with optimistic concurrency and bounded retries.
   const save = useCallback(async () => {
-    if (!editor) return;
+    if (!editor || !recoveryChecked) return;
+
+    if (saveState === "Conflict — draft preserved") return;
 
     if (saveInFlightRef.current) {
       saveAgainRef.current = true;
@@ -156,43 +247,107 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
     setSaveState("Saving...");
 
     const snapshot = {
-      title,
+      title: latestTitleRef.current,
       content: editor.getJSON(),
       plainText: editor.getText(),
     };
 
-    let succeeded = false;
+    // Preserve the exact snapshot before attempting network persistence.
+    const localDraft = createNoteDraft(
+      initialNote.id,
+      snapshot,
+      latestUpdatedAtRef.current
+    );
 
     try {
-      const response = await fetch(`/api/notes/${initialNote.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(snapshot),
-      });
+      const storage = window.localStorage;
+      writeNoteDraft(storage, localDraft);
+    } catch {
+      // Local recovery is best-effort; never block the server save.
+    }
 
-      if (!response.ok) {
-        setSaveState("Save failed");
-      } else {
-        succeeded = true;
+    let succeeded = false;
+    let conflictDetected = false;
+
+    try {
+      for (let retryNumber = 0; retryNumber <= 5; retryNumber += 1) {
+        let response: Response;
+
+        try {
+          response = await fetch(`/api/notes/${initialNote.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              ...snapshot,
+              expectedUpdatedAt: latestUpdatedAtRef.current,
+            }),
+          });
+        } catch {
+          if (retryNumber === 5) break;
+
+          await new Promise((resolve) =>
+            setTimeout(resolve, getSaveRetryDelay(retryNumber + 1))
+          );
+          continue;
+        }
+
+        if (response.ok) {
+          const data = await response.json();
+
+          if (typeof data.note?.updatedAt === "string") {
+            latestUpdatedAtRef.current = data.note.updatedAt;
+          }
+
+          succeeded = true;
+          break;
+        }
+
+        if (response.status === 409) {
+          conflictDetected = true;
+          break;
+        }
+
+        if (
+          !isRetryableSaveFailure(response.status) ||
+          retryNumber === 5
+        ) {
+          break;
+        }
+
+        await new Promise((resolve) =>
+          setTimeout(resolve, getSaveRetryDelay(retryNumber + 1))
+        );
       }
     } catch {
-      setSaveState("Save failed");
+      // Keep the local draft if response processing or persistence fails.
     } finally {
       saveInFlightRef.current = false;
 
-      if (saveAgainRef.current) {
+      if (conflictDetected) {
+        saveAgainRef.current = false;
+        setSaveState("Conflict — draft preserved");
+      } else if (saveAgainRef.current) {
         saveAgainRef.current = false;
         setSaveState("Unsaved changes");
       } else if (succeeded) {
+        try {
+          const storage = window.localStorage;
+          removeNoteDraftIfMatches(storage, initialNote.id, snapshot);
+        } catch {
+          // A stale local draft can be resolved during the next recovery check.
+        }
+
         const contentIsUnchanged =
           latestTitleRef.current === snapshot.title &&
           editor.getText() === snapshot.plainText &&
           JSON.stringify(editor.getJSON()) === JSON.stringify(snapshot.content);
 
         setSaveState(contentIsUnchanged ? "Saved" : "Unsaved changes");
+      } else {
+        setSaveState("Save failed");
       }
     }
-  }, [editor, initialNote.id, title]);
+  }, [editor, initialNote.id, recoveryChecked, saveState]);
 
   // Autosave after typing stops.
   useEffect(() => {
@@ -262,6 +417,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
       }
 
       isRestoringRef.current = true;
+      latestUpdatedAtRef.current = data.note.updatedAt;
       latestTitleRef.current = data.note.title;
       setTitle(data.note.title);
       editor?.commands.setContent(data.note.content);
@@ -296,6 +452,10 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
             ? data.error
             : "Could not update this note."
         );
+      }
+
+      if (typeof data.note?.updatedAt === "string") {
+        latestUpdatedAtRef.current = data.note.updatedAt;
       }
 
       if (changes.isFavorite !== undefined) {
@@ -483,11 +643,90 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
           </div>
         </div>
 
+        {recoveryDraft && (
+          <div
+            role="status"
+            style={{
+              padding: "14px",
+              marginBottom: "14px",
+              border: "1px solid #D9A441",
+              borderRadius: "10px",
+              background: "#FFF9E9",
+              color: "#18243A",
+            }}
+          >
+            <strong>Unsaved local draft found</strong>
+            <p style={{ margin: "6px 0 10px" }}>
+              A locally saved draft is available from{" "}
+              {new Date(recoveryDraft.savedAt).toLocaleString()}.
+              {recoveryDraft.baseUpdatedAt !== initialNote.updatedAt
+                ? " The server note has changed since this draft was created. Review it carefully before restoring."
+                : " You can restore it or keep the current server version."}
+            </p>
+
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="tool-button"
+                onClick={() => {
+                  isRestoringRef.current = true;
+                  latestTitleRef.current = recoveryDraft.title;
+                  setTitle(recoveryDraft.title);
+                  editor?.commands.setContent(recoveryDraft.content);
+                  setRecoveryDraft(null);
+                  setRecoveryChecked(true);
+                  setSaveState("Unsaved changes");
+                  isRestoringRef.current = false;
+                }}
+              >
+                Restore local draft
+              </button>
+
+              <button
+                type="button"
+                className="tool-button"
+                onClick={() => {
+                  try {
+                    window.localStorage.removeItem(
+                      `nwoke:note-draft:${initialNote.id}`
+                    );
+                  } catch {
+                    // Storage may be unavailable; keep the UI responsive.
+                  }
+
+                  setRecoveryDraft(null);
+                  setRecoveryChecked(true);
+                }}
+              >
+                Keep server version
+              </button>
+            </div>
+          </div>
+        )}
+
+        {saveState === "Conflict — draft preserved" && (
+          <div className="note-history-warning" role="alert">
+            <p>
+              This note was changed elsewhere after you started editing.
+              Your local draft has been preserved and will not overwrite the
+              newer server version automatically. Reload the latest version
+              to review it, then choose whether to restore your local draft.
+            </p>
+            <button
+              type="button"
+              className="tool-button"
+              onClick={() => window.location.reload()}
+            >
+              Reload latest version
+            </button>
+          </div>
+        )}
+
         <div className="editor-actions">
           <button
             className="tool-button"
             onClick={() => void save()}
-            disabled={saveState === "Saved" || saveState === "Saving..."}
+            disabled={saveState === "Saved" || saveState === "Saving..." || saveState === "Conflict — draft preserved"}
             title="Save note now"
           >
             <Save size={15} /> Save
@@ -727,7 +966,7 @@ export default function NoteEditor({ initialNote }: { initialNote: NoteData }) {
             </div>
 
             <button onClick={() => setAiOpen(false)} aria-label="Close AI panel">
-              ×
+              Ã—
             </button>
           </div>
 

@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
@@ -115,6 +115,23 @@ export async function PATCH(req: Request, { params }: Context) {
         (data.content !== undefined &&
           JSON.stringify(data.content) !== JSON.stringify(existing.content));
 
+      if (contentChanged && !data.expectedUpdatedAt) {
+        return { kind: "precondition_required" as const };
+      }
+
+      if (
+        contentChanged &&
+        data.expectedUpdatedAt &&
+        new Date(data.expectedUpdatedAt).getTime() !==
+          existing.updatedAt.getTime()
+      ) {
+        return {
+          kind: "conflict" as const,
+          updatedAt: existing.updatedAt.toISOString(),
+        };
+      }
+
+
       if (contentChanged) {
         await tx.noteVersion.create({
           data: {
@@ -178,6 +195,23 @@ export async function PATCH(req: Request, { params }: Context) {
       return NextResponse.json(
         { error: "Note not found" },
         { status: 404 }
+      );
+    }
+
+    if (result.kind === "precondition_required") {
+      return NextResponse.json(
+        { error: "A current note version timestamp is required for content changes." },
+        { status: 428 }
+      );
+    }
+
+    if (result.kind === "conflict") {
+      return NextResponse.json(
+        {
+          error: "This note was updated elsewhere. Preserve your draft and reload the latest version before saving.",
+          updatedAt: result.updatedAt,
+        },
+        { status: 409 }
       );
     }
 

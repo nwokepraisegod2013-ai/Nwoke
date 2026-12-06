@@ -30,7 +30,14 @@ export async function GET() {
       },
       include: {
         workspace: { select: { id: true, name: true } },
-        tasks: { orderBy: { createdAt: "desc" } },
+        tasks: {
+          orderBy: { createdAt: "desc" },
+          include: {
+            assignee: {
+              select: { id: true, name: true, email: true, imageUrl: true },
+            },
+          },
+        },
       },
       orderBy: { createdAt: "desc" },
     });

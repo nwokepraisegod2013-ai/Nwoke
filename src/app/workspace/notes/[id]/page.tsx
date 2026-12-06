@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+﻿import { notFound } from "next/navigation";
 import { getAppUser } from "@/lib/current-user";
 import { prisma } from "@/lib/prisma";
 import NoteEditor from "@/components/editor/NoteEditor";
@@ -30,6 +30,7 @@ export default async function NotePage({
         title: note.title,
         content: note.content as Record<string, unknown>,
         plainText: note.plainText,
+        updatedAt: note.updatedAt.toISOString(),
         isFavorite: note.isFavorite,
         isArchived: note.isArchived,
         folderId: note.folderId,

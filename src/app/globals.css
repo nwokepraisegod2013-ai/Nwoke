@@ -4446,3 +4446,80 @@ textarea:focus-visible {
     align-items: flex-end;
   }
 }
+
+/* Business task priority and assignment */
+.business-task-priority {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 7px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  background: #f2f4f8;
+  color: #69758a;
+}
+
+.business-task-priority.priority-low {
+  color: #64748b;
+  background: #f1f5f9;
+}
+
+.business-task-priority.priority-medium {
+  color: #3157d5;
+  background: #edf1ff;
+}
+
+.business-task-priority.priority-high {
+  color: #a16207;
+  background: #fef3c7;
+}
+
+.business-task-priority.priority-urgent {
+  color: #c2414b;
+  background: #fff0f1;
+}
+
+.business-task-assignee {
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #69758a;
+  font-size: 10px;
+}
+
+.business-task-form select {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid #e3e7ef;
+  border-radius: 8px;
+  background: #fff;
+  color: #344158;
+  font: inherit;
+  font-size: 12px;
+}
+
+.business-task-form select:focus {
+  outline: none;
+  border-color: #3157d5;
+  box-shadow: 0 0 0 3px rgba(49, 87, 213, .1);
+}
+
+@media (max-width: 600px) {
+  .business-task-assignee {
+    max-width: 120px;
+    margin-left: 25px;
+  }
+
+  .business-task-priority {
+    margin-left: 25px;
+  }
+
+  .business-task-form select {
+    width: 100%;
+  }
+}

@@ -11,10 +11,26 @@ import {
 import BusinessMilestones from "./BusinessMilestones";
 import BusinessTeamPanel from "./BusinessTeamPanel";
 
+type Assignee = {
+  id: string;
+  name: string | null;
+  email: string | null;
+  imageUrl: string | null;
+  role: string;
+};
+
 type Task = {
   id: string;
   title: string;
   status: string;
+  priority: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+  assigneeId: string | null;
+  assignee: {
+    id: string;
+    name: string | null;
+    email: string | null;
+    imageUrl: string | null;
+  } | null;
   dueDate: string | null;
   createdAt: string;
 };
@@ -75,10 +91,15 @@ export default function BusinessManager() {
 
   const [taskProject, setTaskProject] = useState("");
   const [taskTitle, setTaskTitle] = useState("");
+  const [taskPriority, setTaskPriority] = useState<"LOW" | "MEDIUM" | "HIGH" | "URGENT">("MEDIUM");
+  const [taskAssigneeId, setTaskAssigneeId] = useState("");
   const [editingTask, setEditingTask] = useState<string | null>(null);
   const [editTaskTitle, setEditTaskTitle] = useState("");
   const [editTaskDueDate, setEditTaskDueDate] = useState("");
+  const [editTaskPriority, setEditTaskPriority] = useState<"LOW" | "MEDIUM" | "HIGH" | "URGENT">("MEDIUM");
+  const [editTaskAssigneeId, setEditTaskAssigneeId] = useState("");
   const [taskDueDate, setTaskDueDate] = useState("");
+  const [assigneesByWorkspace, setAssigneesByWorkspace] = useState<Record<string, Assignee[]>>({});
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [showProjectForm, setShowProjectForm] = useState<string | null>(null);
@@ -108,6 +129,21 @@ export default function BusinessManager() {
       const nextWorkspaces: Workspace[] = workspaceData.workspaces || [];
       const nextProjects: Project[] = projectData.projects || [];
 
+      const assigneeEntries = await Promise.all(
+        nextWorkspaces.map(async workspace => {
+          if (!["OWNER", "ADMIN", "MANAGER"].includes(workspace.role)) {
+            return [workspace.id, []] as const;
+          }
+
+          const data = await request(
+            `/api/business/assignees?workspaceId=${encodeURIComponent(workspace.id)}`
+          );
+
+          return [workspace.id, (data.assignees || []) as Assignee[]] as const;
+        })
+      );
+
+      setAssigneesByWorkspace(Object.fromEntries(assigneeEntries));
       setWorkspaces(nextWorkspaces);
       setProjects(nextProjects);
 
@@ -260,6 +296,8 @@ export default function BusinessManager() {
         body: JSON.stringify({
           title: taskTitle.trim(),
           projectId: taskProject,
+          priority: taskPriority,
+          assigneeId: taskAssigneeId || null,
           dueDate: taskDueDate
             ? new Date(`${taskDueDate}T12:00:00`).toISOString()
             : null,
@@ -267,6 +305,8 @@ export default function BusinessManager() {
       });
       setTaskTitle("");
       setTaskDueDate("");
+      setTaskPriority("MEDIUM");
+      setTaskAssigneeId("");
       setShowTaskForm(null);
       setNotice("Task created successfully.");
       await load();
@@ -314,6 +354,8 @@ export default function BusinessManager() {
         method: "PATCH",
         body: JSON.stringify({
           title: editTaskTitle.trim(),
+          priority: editTaskPriority,
+          assigneeId: editTaskAssigneeId || null,
           dueDate: editTaskDueDate
             ? new Date(`${editTaskDueDate}T12:00:00`).toISOString()
             : null,
@@ -479,6 +521,7 @@ export default function BusinessManager() {
               workspace.role === "OWNER" ||
               workspace.role === "ADMIN" ||
               workspace.role === "MANAGER";
+            const workspaceAssignees = assigneesByWorkspace[workspace.id] || [];
 
             return (
               <section className="business-workspace-card" key={workspace.id}>
@@ -615,6 +658,8 @@ export default function BusinessManager() {
                           {canManageProjects && (<button className="business-icon-button business-delete-button" type="button" onClick={() => void deleteProject(project.id)} aria-label={`Delete ${project.name}`}><Trash2 size={16}/></button>)}
                           {canManageProjects && (<button className="button button-secondary business-small-button" type="button" onClick={() => {
                             setTaskProject(project.id);
+                            setTaskPriority("MEDIUM");
+                            setTaskAssigneeId("");
                             setShowTaskForm(project.id);
                           }}><Plus size={14}/> Add task</button>)}
                         </div>
@@ -651,6 +696,24 @@ export default function BusinessManager() {
                             <label>Due date
                               <input type="date" value={taskDueDate} onChange={e => setTaskDueDate(e.target.value)}/>
                             </label>
+                            <label>Priority
+                              <select value={taskPriority} onChange={e => setTaskPriority(e.target.value as typeof taskPriority)}>
+                                <option value="LOW">Low</option>
+                                <option value="MEDIUM">Medium</option>
+                                <option value="HIGH">High</option>
+                                <option value="URGENT">Urgent</option>
+                              </select>
+                            </label>
+                            <label>Assign to
+                              <select value={taskAssigneeId} onChange={e => setTaskAssigneeId(e.target.value)}>
+                                <option value="">Unassigned</option>
+                                {workspaceAssignees.map(person => (
+                                  <option key={person.id} value={person.id}>
+                                    {person.name || person.email || "Workspace member"}{person.role === "OWNER" ? " (Owner)" : ""}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
                             <button className="button" disabled={saving}>{saving ? "Saving..." : "Add task"}</button>
                             <button className="business-icon-button" type="button" onClick={() => setShowTaskForm(null)} aria-label="Cancel"><X size={17}/></button>
                           </form>
@@ -683,6 +746,30 @@ export default function BusinessManager() {
                                         onChange={e => setEditTaskDueDate(e.target.value)}
                                       />
                                     </label>
+                                    <label>Priority
+                                      <select
+                                        value={editTaskPriority}
+                                        onChange={e => setEditTaskPriority(e.target.value as typeof editTaskPriority)}
+                                      >
+                                        <option value="LOW">Low</option>
+                                        <option value="MEDIUM">Medium</option>
+                                        <option value="HIGH">High</option>
+                                        <option value="URGENT">Urgent</option>
+                                      </select>
+                                    </label>
+                                    <label>Assign to
+                                      <select
+                                        value={editTaskAssigneeId}
+                                        onChange={e => setEditTaskAssigneeId(e.target.value)}
+                                      >
+                                        <option value="">Unassigned</option>
+                                        {workspaceAssignees.map(person => (
+                                          <option key={person.id} value={person.id}>
+                                            {person.name || person.email || "Workspace member"}{person.role === "OWNER" ? " (Owner)" : ""}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </label>
                                     <button className="button" disabled={saving}>
                                       {saving ? "Saving..." : "Save"}
                                     </button>
@@ -697,6 +784,12 @@ export default function BusinessManager() {
                                 ) : (
                                   <>
                                     <span className={`business-task-title ${task.status === "DONE" ? "is-done" : ""}`}>{task.title}</span>
+                                    <span className={`business-task-priority priority-${task.priority.toLowerCase()}`}>
+                                      {statusLabel(task.priority)}
+                                    </span>
+                                    <span className="business-task-assignee" title={task.assignee?.email || undefined}>
+                                      {task.assignee?.name || task.assignee?.email || "Unassigned"}
+                                    </span>
                                     <span className="business-task-date"><CalendarDays size={13}/>{dateLabel(task.dueDate)}</span>
                                     {canManageProjects && (<button
                                       className="button button-secondary business-small-button"
@@ -705,6 +798,8 @@ export default function BusinessManager() {
                                         setEditingTask(task.id);
                                         setEditTaskTitle(task.title);
                                         setEditTaskDueDate(task.dueDate ? task.dueDate.slice(0, 10) : "");
+                                        setEditTaskPriority(task.priority || "MEDIUM");
+                                        setEditTaskAssigneeId(task.assigneeId || "");
                                       }}
                                     >
                                       Edit

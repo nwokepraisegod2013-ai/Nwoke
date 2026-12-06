@@ -11,6 +11,8 @@ const schema = z.object({
   title: z.string().trim().min(2).max(200),
   projectId: z.string().cuid(),
   dueDate: z.string().datetime().nullable().optional(),
+  priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).optional(),
+  assigneeId: z.string().cuid().nullable().optional(),
 });
 
 export async function POST(req: Request) {
@@ -68,10 +70,35 @@ export async function POST(req: Request) {
           return { kind: "forbidden" as const };
         }
 
+        if (parsed.data.assigneeId) {
+          const validAssignee = await tx.businessWorkspace.findFirst({
+            where: {
+              id: project.workspaceId,
+              OR: [
+                { ownerId: parsed.data.assigneeId },
+                {
+                  members: {
+                    some: { userId: parsed.data.assigneeId },
+                  },
+                },
+              ],
+            },
+            select: { id: true },
+          });
+
+          if (!validAssignee) {
+            return { kind: "invalid-assignee" as const };
+          }
+        }
+
         const task = await tx.businessTask.create({
           data: {
             title: parsed.data.title,
             projectId: currentProject.id,
+            priority: parsed.data.priority ?? "MEDIUM",
+            ...(parsed.data.assigneeId !== undefined
+              ? { assigneeId: parsed.data.assigneeId }
+              : {}),
             ...(parsed.data.dueDate !== undefined
               ? {
                   dueDate: parsed.data.dueDate
@@ -79,6 +106,11 @@ export async function POST(req: Request) {
                     : null,
                 }
               : {}),
+          },
+          include: {
+            assignee: {
+              select: { id: true, name: true, email: true, imageUrl: true },
+            },
           },
         });
 
@@ -98,6 +130,13 @@ export async function POST(req: Request) {
       return NextResponse.json(
         { error: "You do not have permission to create tasks in this workspace." },
         { status: 403 }
+      );
+    }
+
+    if (result.value.kind === "invalid-assignee") {
+      return NextResponse.json(
+        { error: "The selected assignee is not an active member of this workspace." },
+        { status: 400 }
       );
     }
 
