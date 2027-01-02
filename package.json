@@ -1,0 +1,39 @@
+{
+  "name": "nwoke",
+  "productName": "Nwoke",
+  "version": "1.0.0",
+  "description": "Nwoke web browser",
+  "author": "PraiseGod",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "45.8.0",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.nwoke.browser",
+    "files": [
+      "*.js",
+      "*.html",
+      "backgrounds/*",
+      "!keys.js",
+      "!db.js",
+      "!env.js",
+      "!setup-env.js",
+      "!.env"
+    ],
+    "win": {
+      "target": "nsis",
+      "artifactName": "Nwoke-Setup.exe"
+    },
+    "publish": {
+      "provider": "github"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "6.8.12"
+  }
+}

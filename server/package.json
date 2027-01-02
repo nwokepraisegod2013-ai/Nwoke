@@ -1,0 +1,1 @@
+{ "name": "nwoke-server", "private": true, "engines": { "node": "22.x" }, "dependencies": { "@neondatabase/serverless": "1.2.2" } }
