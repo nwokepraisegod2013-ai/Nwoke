@@ -11,9 +11,9 @@ const hash = (password, salt) => crypto.scryptSync(password, salt, 64).toString(
 exports.remember = (user, password, token) => {
   if (!safeStorage.isEncryptionAvailable()) return;
   const salt = crypto.randomBytes(16).toString('hex');
-  const entry = { uid: user.uid, name: user.name, salt, hash: hash(password, salt), token };
+  const entry = { uid: user.uid, name: user.name, email: user.email, salt, hash: hash(password, salt), token };
   const all = load();
-  all[id(user.name)] = safeStorage.encryptString(JSON.stringify(entry)).toString('base64');
+  all[id(user.email)] = safeStorage.encryptString(JSON.stringify(entry)).toString('base64');
   fs.writeFileSync(file(), JSON.stringify(all));
 };
 exports.verify = (name, password) => {

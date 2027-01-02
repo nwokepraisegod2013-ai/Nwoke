@@ -18,18 +18,16 @@ button{cursor:pointer}#submit,#continue{background:#ffffff;color:#17202a}
 <main>
 <h1>Nwoke</h1>
 <h2 id="title">Sign in</h2>
-<div id="fields">
-<input id="name" placeholder="Full name or email" aria-label="Full name or email" autocomplete="off">
-<input id="code" placeholder="Emailed code or recovery code" aria-label="Code" hidden>
+<input id="fullName" placeholder="Full name" aria-label="Full name" autocomplete="name" hidden>
+<input id="name" type="email" placeholder="Email address" aria-label="Email address" autocomplete="email">
+<input id="code" placeholder="6-digit code" aria-label="6-digit code" inputmode="numeric" maxlength="6" hidden>
 <input id="password" type="password" placeholder="Password" aria-label="Password">
-<button id="mail" hidden>Email me a code</button>
 <button id="submit">Sign in</button>
+<button id="resend" class="link" hidden>Resend code</button>
+<p id="message" role="status"></p>
 <button class="link" data-mode="signup">Create an account</button>
 <button class="link" data-mode="reset">Forgot password?</button>
 <button class="link" data-mode="login" hidden>Back to sign in</button>
-</div>
-<p id="message" role="status"></p>
-<button id="continue" hidden>I have saved it, continue</button>
 </main>
 <script src="login.js"></script>
 </body>

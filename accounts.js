@@ -11,7 +11,7 @@ exports.show = onLogin => {
   });
   win.setMenuBarVisibility(false);
   win.loadFile('login.html');
-  let done = false, pending = null;
+  let done = false;
 
   const enter = user => {
     done = true;
@@ -19,22 +19,20 @@ exports.show = onLogin => {
     win.close();
   };
 
-  ipcMain.handle('auth', async (e, { action, name = '', password = '', code = '' }) => {
+  ipcMain.handle('auth', async (e, { action, name = '', fullName = '', password = '', code = '' }) => {
     if (done || e.sender !== win.webContents) return { error: 'Not allowed.' };
-    if (action === 'continue') return pending ? enter(pending) : null;
     try {
-      const reply = await api(action, { name, password, code });
+      const reply = await api(action, { name, fullName, password, code });
       if (action === 'forgot') return reply;
-      const user = { uid: reply.uid, name: reply.name };
+      const user = { uid: reply.uid, name: reply.name, email: reply.email };
       offline.remember(user, password, reply.token);
-      if (reply.recovery) { pending = user; return { recovery: reply.recovery }; }
       enter(user);
       return {};
     } catch (err) {
       const saved = action === 'login' && err.offline && offline.verify(name, password);
       if (!saved) return { error: err.message };
       api.token(saved.token);
-      enter({ uid: saved.uid, name: saved.name });
+      enter({ uid: saved.uid, name: saved.name, email: saved.email || saved.name });
       return {};
     }
   });

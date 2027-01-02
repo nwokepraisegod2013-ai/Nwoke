@@ -58,7 +58,7 @@ async function deleteAccount(s) {
   });
   if (response !== 1) return;
   try { await api('delete'); } catch (err) { return dialog.showErrorBox('Nwoke', err.message); }
-  require('./offline').forget(profile.name);
+  require('./offline').forget(profile.email);
   fs.rmSync(file, { force: true });
   fs.rmSync(file + '.base', { force: true });
   profile = null;
@@ -340,7 +340,7 @@ if (!app.requestSingleInstanceLock()) app.exit();
 app.whenReady().then(() => {
   buildMenu();
   require('./accounts').show(user => {
-    profile = { uid: user.uid, name: user.name, partition: 'persist:nwoke-' + user.uid };
+    profile = { uid: user.uid, name: user.name, email: user.email, partition: 'persist:nwoke-' + user.uid };
     file = path.join(app.getPath('userData'), `nwoke-${user.uid}.json`);
     try { store = { ...store, ...JSON.parse(fs.readFileSync(file, 'utf8')) }; } catch {}
     try { base = JSON.parse(fs.readFileSync(file + '.base', 'utf8')); } catch {}
